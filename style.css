@@ -1,0 +1,596 @@
+/* ===================================================
+   Draw2Function — Global Design System
+   =================================================== */
+
+*, *::before, *::after {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+:root {
+  --bg-deep:        #0a0b10;
+  --bg-surface:     #12141c;
+  --bg-elevated:    #1b1e2b;
+  --bg-glass:       rgba(27, 30, 43, 0.72);
+
+  --border:         rgba(255, 255, 255, 0.07);
+  --border-hover:   rgba(255, 255, 255, 0.14);
+
+  --text-primary:   #f0f2ff;
+  --text-secondary: #8b92b8;
+  --text-muted:     #4a5080;
+
+  --accent:         #7c3aed;
+  --accent-glow:    rgba(124, 58, 237, 0.35);
+  --accent-light:   #a78bfa;
+
+  --danger:         #ef4444;
+  --danger-glow:    rgba(239, 68, 68, 0.25);
+
+  --canvas-bg:      #0e0f18;
+  --grid-color:     rgba(255,255,255,0.035);
+
+  --radius-sm:      6px;
+  --radius-md:      10px;
+  --radius-lg:      16px;
+
+  --shadow-sm:      0 2px 8px rgba(0,0,0,0.4);
+  --shadow-md:      0 8px 32px rgba(0,0,0,0.5);
+  --shadow-glow:    0 0 24px var(--accent-glow);
+
+  --font-sans:      'Inter', system-ui, sans-serif;
+  --font-mono:      'JetBrains Mono', 'Fira Code', monospace;
+
+  --toolbar-h:      60px;
+  --status-h:       32px;
+}
+
+/* ===================================================
+   Base
+   =================================================== */
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-deep);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0,0,0,0);
+  border: 0;
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ===================================================
+   App Shell
+   =================================================== */
+#app {
+  display: flex;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* ===================================================
+   Left Pane
+   =================================================== */
+#left-pane {
+  width: 25%;
+  min-width: 240px;
+  max-width: 360px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  flex-shrink: 0;
+  position: relative;
+  z-index: 10;
+}
+
+#left-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 20px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.pane-icon {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--accent-light);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  line-height: 1;
+}
+
+#left-header h1 {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+#equation-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+#equation-list::-webkit-scrollbar {
+  width: 4px;
+}
+#equation-list::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 2px;
+}
+
+/* Placeholder */
+#equation-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin-top: 60px;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 0 20px;
+  pointer-events: none;
+}
+#equation-placeholder svg {
+  width: 72px;
+  height: 72px;
+  color: var(--text-muted);
+  opacity: 0.5;
+}
+#equation-placeholder p {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+
+/* Equation cards (used later) */
+.equation-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  animation: slideIn 0.25s ease;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.equation-card:hover {
+  border-color: var(--border-hover);
+  box-shadow: var(--shadow-sm);
+}
+.equation-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 5px;
+}
+.equation-text {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-primary);
+  word-break: break-all;
+  line-height: 1.6;
+}
+
+@keyframes slideIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* ===================================================
+   Right Pane
+   =================================================== */
+#right-pane {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-deep);
+  overflow: hidden;
+}
+
+/* ===================================================
+   Toolbar
+   =================================================== */
+#toolbar {
+  height: var(--toolbar-h);
+  min-height: var(--toolbar-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  background: var(--bg-glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--border);
+  gap: 12px;
+  z-index: 5;
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+
+#toolbar-left,
+#toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Toolbar visual separator */
+.toolbar-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--border);
+  margin: 0 4px;
+  flex-shrink: 0;
+}
+
+/* Color picker */
+#color-picker {
+  width: 0;
+  height: 0;
+  opacity: 0;
+  position: absolute;
+  pointer-events: none;
+}
+
+#color-swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 3px solid rgba(255,255,255,0.15);
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.15s;
+  box-shadow: 0 0 0 2px transparent;
+}
+#color-swatch:hover {
+  transform: scale(1.1);
+  box-shadow: 0 0 0 2px var(--accent-light);
+}
+
+.tool-label {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  color: var(--text-secondary);
+  transition: color 0.15s;
+}
+.tool-label:hover { color: var(--text-primary); }
+
+/* Palette quick-picks */
+#palette {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+  margin-left: 2px;
+}
+
+.palette-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.15s, border-color 0.15s;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+}
+.palette-dot:hover       { transform: scale(1.2); }
+.palette-dot.active      { border-color: #fff; transform: scale(1.15); }
+
+/* Brush size */
+#brush-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 6px;
+  border-left: 1px solid var(--border);
+  margin-left: 2px;
+}
+#brush-size {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 72px;
+  height: 4px;
+  background: var(--bg-elevated);
+  border-radius: 2px;
+  outline: none;
+  cursor: pointer;
+  border: 1px solid var(--border);
+}
+#brush-size::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent-light);
+  border: 2px solid var(--bg-deep);
+  box-shadow: 0 0 4px var(--accent-glow);
+}
+#brush-size::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent-light);
+  border: 2px solid var(--bg-deep);
+}
+
+/* ===================================================
+   Tool buttons
+   =================================================== */
+.tool-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tool-btn:hover {
+  background: var(--bg-glass);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+.tool-btn:active {
+  transform: translateY(0);
+  box-shadow: none;
+}
+
+/* Icon-only zoom buttons */
+.tool-btn--icon {
+  padding: 6px 8px;
+}
+
+/* Mode toggle buttons */
+#mode-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--bg-deep);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius-sm) + 2px);
+  padding: 3px;
+}
+
+.tool-btn--mode {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  transition: all 0.18s;
+}
+.tool-btn--mode:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--border);
+  transform: none;
+  box-shadow: none;
+}
+.tool-btn--mode.active {
+  background: var(--accent);
+  border-color: rgba(167, 139, 250, 0.4);
+  color: #fff;
+  box-shadow: 0 0 10px var(--accent-glow);
+}
+/* Erase active = amber tone */
+#mode-erase.active {
+  background: #92400e;
+  border-color: rgba(217, 119, 6, 0.5);
+  box-shadow: 0 0 10px rgba(217, 119, 6, 0.3);
+}
+/* Pan active = teal tone */
+#mode-pan.active {
+  background: #0e4f4f;
+  border-color: rgba(20, 184, 166, 0.5);
+  box-shadow: 0 0 10px rgba(20, 184, 166, 0.25);
+}
+
+/* ── Erase sub-mode pills ── */
+#erase-submode {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--bg-deep);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  border-radius: calc(var(--radius-sm) + 2px);
+  padding: 3px;
+  animation: fadeIn 0.18s ease;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: scale(0.95); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+.tool-btn--erase-sub {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px 9px;
+  font-size: 11px;
+  border-radius: var(--radius-sm);
+  transition: all 0.15s;
+  gap: 4px;
+}
+.tool-btn--erase-sub:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--border);
+  transform: none;
+  box-shadow: none;
+}
+.tool-btn--erase-sub.active {
+  background: #92400e;
+  border-color: rgba(217, 119, 6, 0.55);
+  color: #fde68a;
+  box-shadow: 0 0 8px rgba(217, 119, 6, 0.28);
+}
+
+.tool-btn--danger:hover {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  box-shadow: 0 4px 12px var(--danger-glow);
+}
+
+/* ===================================================
+   Canvas Wrapper
+   =================================================== */
+#canvas-wrapper {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+}
+
+#drawing-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+  position: relative;
+  z-index: 1;
+}
+
+/* Cursor overrides per mode */
+#drawing-canvas.mode-draw         { cursor: crosshair; }
+#drawing-canvas.mode-erase        { cursor: cell; }
+#drawing-canvas.mode-erase-partial{ cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' stroke='white' stroke-width='1.5' fill='none' opacity='0.8'/%3E%3Ccircle cx='12' cy='12' r='1.5' fill='white' opacity='0.8'/%3E%3C/svg%3E") 12 12, cell; }
+#drawing-canvas.mode-pan          { cursor: grab; }
+#drawing-canvas.mode-pan.panning  { cursor: grabbing; }
+
+/* Grid is now drawn dynamically on canvas by drawGrid() in app.js */
+
+/* "Click to draw" hint */
+#canvas-hint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  transition: opacity 0.4s;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#canvas-hint::before {
+  content: '';
+  display: inline-block;
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  animation: pulse 2s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 0.4; transform: scale(1); }
+  50%       { opacity: 1;   transform: scale(1.4); }
+}
+#canvas-hint.hidden { opacity: 0; }
+
+/* ===================================================
+   Status Bar
+   =================================================== */
+#status-bar {
+  height: var(--status-h);
+  min-height: var(--status-h);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+
+#zoom-display {
+  opacity: 0.7;
+  letter-spacing: 0.04em;
+}
+
+#coords-display {
+  min-width: 140px;
+  text-align: right;
+}
+
+/* ===================================================
+   Scrollbar global
+   =================================================== */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+/* ===================================================
+   Responsive
+   =================================================== */
+@media (max-width: 700px) {
+  #left-pane { display: none; }
+  #palette   { display: none; }
+  #brush-control { display: none; }
+}
+
+@media (max-width: 900px) {
+  /* Hide text labels on mode buttons, keep icons */
+  .tool-btn--mode { padding: 5px 8px; }
+  .tool-btn--mode svg { pointer-events: none; }
+  /* The text content is hidden via font-size trick since we can't target text nodes */
+  #mode-draw span, #mode-erase span, #mode-pan span { display: none; }
+}

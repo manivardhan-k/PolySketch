@@ -1,0 +1,893 @@
+/**
+ * Draw2Function — app.js
+ * Step 1.3: Partial Erase Fix, Initial Scale, Dynamic Grid, Brighter Axes
+ */
+
+// ─── State ──────────────────────────────────────────────────────────────────
+
+/** @type {{ color: string, width: number, points: {x:number, y:number}[] }[]} */
+let strokes = [];
+
+/** @type {{ color: string, width: number, points: {x:number, y:number}[] } | null} */
+let currentStroke = null;
+
+let isDrawing = false;
+let activeColor = '#7c3aed';
+let brushWidth = 3;
+
+// ─── Viewport State ──────────────────────────────────────────────────────────
+
+let scale = 1;      // zoom multiplier (0.1 – 10)
+let xOffset = 0;      // world origin offset in screen px
+let yOffset = 0;
+
+// ─── Mode State ──────────────────────────────────────────────────────────────
+
+/** @type {'draw'|'erase'|'pan'} */
+let mode = 'draw';
+
+/** @type {'full'|'partial'} */
+let eraseMode = 'full';
+
+// Set to true after any meaningful canvas interaction; dismisses hint text permanently.
+let hasInteracted = false;
+
+let panStart = null; // { x, y } pointer screen pos at pan start
+let panOffsetStart = null; // { x, y } xOffset/yOffset at pan start
+
+// Pinch tracking
+let activePointers = new Map(); // pointerId → {x,y}
+let lastPinchDist = 0;
+
+// ─── DOM References ──────────────────────────────────────────────────────────
+
+const canvas = document.getElementById('drawing-canvas');
+const ctx = canvas.getContext('2d');
+const colorPicker = document.getElementById('color-picker');
+const colorSwatch = document.getElementById('color-swatch');
+const paletteDots = document.querySelectorAll('.palette-dot');
+const brushSlider = document.getElementById('brush-size');
+const undoBtn = document.getElementById('undo-btn');
+const clearBtn = document.getElementById('clear-btn');
+const strokeCount = document.getElementById('stroke-count');
+const coordsDisplay = document.getElementById('coords-display');
+const zoomDisplay = document.getElementById('zoom-display');
+const canvasHint = document.getElementById('canvas-hint');
+const equationList = document.getElementById('equation-list');
+
+const modeDrawBtn = document.getElementById('mode-draw');
+const modeEraseBtn = document.getElementById('mode-erase');
+const modePanBtn = document.getElementById('mode-pan');
+const zoomInBtn = document.getElementById('zoom-in-btn');
+const zoomOutBtn = document.getElementById('zoom-out-btn');
+const zoomResetBtn = document.getElementById('zoom-reset-btn');
+const eraseSubmodeEl = document.getElementById('erase-submode');
+const eraseFullBtn = document.getElementById('erase-full');
+const erasePartialBtn = document.getElementById('erase-partial');
+
+// ─── Canvas Sizing ───────────────────────────────────────────────────────────
+
+function resizeCanvas() {
+  const wrapper = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+
+  const w = wrapper.clientWidth;
+  const h = wrapper.clientHeight;
+
+  if (canvas.width === Math.floor(w * dpr) && canvas.height === Math.floor(h * dpr)) return;
+
+  // Keep world origin centered when canvas resizes
+  const prevW = canvas.width / dpr;
+  const prevH = canvas.height / dpr;
+  xOffset += (w - prevW) / 2;
+  yOffset += (h - prevH) / 2;
+
+  canvas.width = Math.floor(w * dpr);
+  canvas.height = Math.floor(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  redraw();
+}
+
+// ─── Coordinate Helpers ───────────────────────────────────────────────────────
+
+/** Convert screen coords → world coords */
+function screenToWorld(sx, sy) {
+  return {
+    x: (sx - xOffset) / scale,
+    y: (sy - yOffset) / scale,
+  };
+}
+
+/** Convert world coords → screen coords */
+function worldToScreen(wx, wy) {
+  return {
+    x: wx * scale + xOffset,
+    y: wy * scale + yOffset,
+  };
+}
+
+/**
+ * Get pointer position in screen coords relative to canvas.
+ * @param {PointerEvent} e
+ */
+function getScreenPoint(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: e.clientX - rect.left,
+    y: e.clientY - rect.top,
+  };
+}
+
+// ─── Axes ────────────────────────────────────────────────────────────────────
+
+/**
+ * Pick a "nice" integer tick interval for the given pixels-per-unit scale.
+ * Only returns integers: 1, 2, 5, 10, 20, 50, 100, …
+ * Targets 60–150 px between labels so they never crowd each other.
+ */
+function niceTickInterval(pixelsPerUnit) {
+  // Steps within each decade. We never go below 1 (integer-only labels).
+  const steps = [1, 2, 5];
+  for (let exp = 0; exp <= 8; exp++) {
+    for (const s of steps) {
+      const interval = s * Math.pow(10, exp);
+      const px = interval * pixelsPerUnit;
+      if (px >= 60 && px <= 150) return interval;
+    }
+  }
+  return 1;
+}
+
+/** Width of canvas in CSS pixels */
+function cssW() { return canvas.width / (window.devicePixelRatio || 1); }
+/** Height of canvas in CSS pixels */
+function cssH() { return canvas.height / (window.devicePixelRatio || 1); }
+
+const AXIS_COLOR = 'rgba(255,255,255,0.85)';  // bright white for axis lines
+const TICK_COLOR = 'rgba(255,255,255,0.50)';  // slightly dimmer for ticks
+const LABEL_COLOR = 'rgba(255,255,255,0.80)';  // near-white for labels
+const GRID_COLOR = 'rgba(255,255,255,0.06)';  // very subtle grid fill
+const TICK_SMALL = 4;   // half-length minor tick (px)
+const TICK_BIG = 7;   // half-length major tick (px)
+
+
+/**
+ * Draw the background grid, aligned to the current tick interval and viewport.
+ * Must be called before drawAxes() and strokes.
+ */
+function drawGrid() {
+  const W = cssW();
+  const H = cssH();
+
+  const tickInterval = niceTickInterval(scale);
+
+  const worldLeft = screenToWorld(0, 0).x;
+  const worldRight = screenToWorld(W, 0).x;
+  const worldTop = screenToWorld(0, 0).y;
+  const worldBot = screenToWorld(0, H).y;
+
+  ctx.save();
+  ctx.strokeStyle = GRID_COLOR;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([]);
+
+  // Vertical grid lines (aligned to tick interval)
+  const startX = Math.ceil(worldLeft / tickInterval) * tickInterval;
+  for (let wx = startX; wx <= worldRight + tickInterval; wx += tickInterval) {
+    const snapped = Math.round(wx / tickInterval) * tickInterval;
+    const sx = worldToScreen(snapped, 0).x;
+    if (sx < -1 || sx > W + 1) continue;
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, H);
+    ctx.stroke();
+  }
+
+  // Horizontal grid lines
+  const startY = Math.ceil(worldTop / tickInterval) * tickInterval;
+  for (let wy = startY; wy <= worldBot + tickInterval; wy += tickInterval) {
+    const snapped = Math.round(wy / tickInterval) * tickInterval;
+    const sy = worldToScreen(0, snapped).y;
+    if (sy < -1 || sy > H + 1) continue;
+    ctx.beginPath();
+    ctx.moveTo(0, sy);
+    ctx.lineTo(W, sy);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawAxes() {
+  const W = cssW();
+  const H = cssH();
+
+  ctx.save();
+
+  // Integer tick interval — every interval unit gets a tick AND a label
+  const tickInterval = niceTickInterval(scale);
+  // Longer tick mark every 5 ticks (visual hierarchy without hiding labels)
+  const bigEvery = 5;
+
+  const origin = worldToScreen(0, 0);
+
+  // ── Axis lines (bright, 2px) ──
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = AXIS_COLOR;
+  ctx.setLineDash([]);
+
+  ctx.beginPath();
+  ctx.moveTo(0, origin.y);
+  ctx.lineTo(W, origin.y);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(origin.x, 0);
+  ctx.lineTo(origin.x, H);
+  ctx.stroke();
+
+  // ── Ticks & labels ──
+  const monoFont = getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace';
+  ctx.font = `11px ${monoFont}`;
+
+  // Visible world bounds (computed fresh every redraw)
+  const worldLeft = (0 - xOffset) / scale;
+  const worldRight = (W - xOffset) / scale;
+  const worldTop = (0 - yOffset) / scale;
+  const worldBot = (H - yOffset) / scale;
+
+  // Helper: is this tick value a multiple of bigEvery ticks (for larger mark)?
+  function isBigTick(v) {
+    return Math.abs(Math.round(v / (tickInterval * bigEvery)) * (tickInterval * bigEvery) - v) < tickInterval * 0.01;
+  }
+
+  // ── X ticks (integer positions only) ──
+  const startX = Math.ceil(worldLeft / tickInterval) * tickInterval;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+
+  for (let wx = startX; wx <= worldRight + tickInterval * 0.5; wx += tickInterval) {
+    const v = Math.round(wx / tickInterval) * tickInterval; // snap
+    if (Math.abs(v) < tickInterval * 0.01) continue;        // skip origin
+
+    const sx = v * scale + xOffset;
+    if (sx < -2 || sx > W + 2) continue;
+
+    const big = isBigTick(v);
+    const half = big ? TICK_BIG : TICK_SMALL;
+
+    ctx.lineWidth = big ? 2 : 1;
+    ctx.strokeStyle = big ? AXIS_COLOR : TICK_COLOR;
+    ctx.beginPath();
+    ctx.moveTo(sx, origin.y - half);
+    ctx.lineTo(sx, origin.y + half);
+    ctx.stroke();
+
+    // Label every tick
+    ctx.fillStyle = LABEL_COLOR;
+    ctx.fillText(formatTickLabel(v), sx, origin.y + half + 4);
+  }
+
+  // ── Y ticks (integer positions only, Y increases downward in screen space) ──
+  const startY = Math.ceil(worldTop / tickInterval) * tickInterval;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+
+  for (let wy = startY; wy <= worldBot + tickInterval * 0.5; wy += tickInterval) {
+    const v = Math.round(wy / tickInterval) * tickInterval;
+    if (Math.abs(v) < tickInterval * 0.01) continue;
+
+    const sy = v * scale + yOffset;
+    if (sy < -2 || sy > H + 2) continue;
+
+    const big = isBigTick(v);
+    const half = big ? TICK_BIG : TICK_SMALL;
+
+    ctx.lineWidth = big ? 2 : 1;
+    ctx.strokeStyle = big ? AXIS_COLOR : TICK_COLOR;
+    ctx.beginPath();
+    ctx.moveTo(origin.x - half, sy);
+    ctx.lineTo(origin.x + half, sy);
+    ctx.stroke();
+
+    // Y label: negate so upward is positive (math convention)
+    ctx.fillStyle = LABEL_COLOR;
+    ctx.fillText(formatTickLabel(-v), origin.x - half - 5, sy);
+  }
+
+  // ── Origin tick cross & "0" label ──
+  ctx.fillStyle = LABEL_COLOR;
+  ctx.font = `11px ${monoFont}`;
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'top';
+  ctx.fillText('0', origin.x - 5, origin.y + 4);
+
+  // Origin dot
+  ctx.fillStyle = AXIS_COLOR;
+  ctx.beginPath();
+  ctx.arc(origin.x, origin.y, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Format an integer axis label. Returns clean integers with k/M suffixes for
+ * large values. Never shows decimals (niceTickInterval guarantees integer steps).
+ */
+function formatTickLabel(v) {
+  const n = Math.round(v); // enforce integer
+  if (n === 0) return '0';
+  const abs = Math.abs(n);
+  if (abs >= 1000000) return (n / 1000000) + 'M';
+  if (abs >= 1000) return (n / 1000) + 'k';
+  return String(n);
+}
+
+
+// ─── Drawing ────────────────────────────────────────────────────────────────────
+
+/**
+ * Render a single stroke. Points are in world space.
+ */
+function renderStroke(stroke) {
+  ctx.save();
+
+  ctx.translate(xOffset, yOffset);
+  ctx.scale(scale, scale);
+
+  ctx.lineWidth = stroke.width / scale;
+  ctx.strokeStyle = stroke.color;
+  ctx.fillStyle = stroke.color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (stroke.points.length < 2) {
+    ctx.beginPath();
+    ctx.arc(stroke.points[0].x, stroke.points[0].y, stroke.width / (2 * scale), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+
+  for (let i = 1; i < stroke.points.length - 1; i++) {
+    const midX = (stroke.points[i].x + stroke.points[i + 1].x) / 2;
+    const midY = (stroke.points[i].y + stroke.points[i + 1].y) / 2;
+    ctx.quadraticCurveTo(stroke.points[i].x, stroke.points[i].y, midX, midY);
+  }
+
+  const last = stroke.points[stroke.points.length - 1];
+  ctx.lineTo(last.x, last.y);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+/**
+ * Clear and redraw everything in the correct order:
+ * 1. Dynamic grid  2. Axes & labels  3. Strokes
+ */
+function redraw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  drawGrid();
+  drawAxes();
+
+  for (const stroke of strokes) {
+    renderStroke(stroke);
+  }
+
+  if (currentStroke) {
+    renderStroke(currentStroke);
+  }
+}
+
+// ─── Stroke Management ────────────────────────────────────────────────────────
+
+
+function updateStrokeCount() {
+  const n = strokes.length;
+  strokeCount.textContent = n === 0 ? '0 strokes' : n === 1 ? '1 stroke' : `${n} strokes`;
+}
+
+function updateHint() {
+  // Once the user has interacted with the canvas, hide the hint permanently.
+  if (hasInteracted) {
+    canvasHint.classList.add('hidden');
+    return;
+  }
+  if (strokes.length > 0) {
+    canvasHint.classList.add('hidden');
+  } else {
+    canvasHint.classList.remove('hidden');
+  }
+}
+
+/** Dismiss the instructional hint text on the first canvas interaction. */
+function markInteracted() {
+  if (hasInteracted) return;
+  hasInteracted = true;
+  canvasHint.classList.add('hidden');
+}
+
+function updateZoomDisplay() {
+  // Display as px/unit at the initial scale being "100%" equivalent
+  const initScale = Math.min(cssW(), cssH()) / 20;
+  const pct = initScale > 0 ? Math.round((scale / initScale) * 100) : Math.round(scale * 100);
+  zoomDisplay.textContent = `${pct}%`;
+}
+
+// ─── Zoom ────────────────────────────────────────────────────────────────────
+
+// World-space limits: 2px/unit (zoomed way out) to 250px/unit (zoomed way in).
+// At initScale ~45px/unit, this gives roughly 4% – 555% in "init = 100%" terms.
+const MIN_SCALE = 2;    // px per world unit — shows ±250 units at typical width
+const MAX_SCALE = 250;  // px per world unit — shows individual integers clearly
+const ZOOM_STEP = 1.5; // 5% per button press (smoother than 15%)
+
+/**
+ * Zoom in/out keeping the visual point at (pivotSX, pivotSY) stable.
+ * @param {number} factor  - multiply scale by this value
+ * @param {number} pivotSX - pivot X in screen px
+ * @param {number} pivotSY - pivot Y in screen px
+ */
+function applyZoom(factor, pivotSX, pivotSY) {
+  const newScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale * factor));
+  if (newScale === scale) return;
+
+  // Zooming is a canvas interaction — dismiss hint
+  markInteracted();
+
+  // Adjust offset so the world point under the pivot stays fixed
+  const worldPivot = screenToWorld(pivotSX, pivotSY);
+
+  scale = newScale;
+
+  // new offset: pivot_screen = worldPivot * newScale + offset
+  xOffset = pivotSX - worldPivot.x * scale;
+  yOffset = pivotSY - worldPivot.y * scale;
+
+  updateZoomDisplay();
+  redraw();
+}
+
+// ─── Erase Helpers ────────────────────────────────────────────────────────────
+
+/**
+ * Return the screen-space distance from point (sx, sy) to a stroke's closest point.
+ */
+function strokeScreenDistance(stroke, sx, sy) {
+  let minD2 = Infinity;
+  for (const pt of stroke.points) {
+    const { x: px, y: py } = worldToScreen(pt.x, pt.y);
+    const d2 = (px - sx) ** 2 + (py - sy) ** 2;
+    if (d2 < minD2) minD2 = d2;
+  }
+  return Math.sqrt(minD2);
+}
+
+const ERASE_RADIUS_FULL = 20; // px screen — full-stroke proximity threshold
+const ERASE_RADIUS_PARTIAL = 20; // px screen — partial brush radius
+
+/**
+ * Full-stroke erase: find and remove the nearest stroke within threshold.
+ */
+function eraseFullAt(sx, sy) {
+  let closest = -1;
+  let closestDist = Infinity;
+  for (let i = 0; i < strokes.length; i++) {
+    const d = strokeScreenDistance(strokes[i], sx, sy);
+    if (d < ERASE_RADIUS_FULL && d < closestDist) {
+      closestDist = d;
+      closest = i;
+    }
+  }
+  if (closest !== -1) {
+    strokes.splice(closest, 1);
+    updateStrokeCount();
+    updateHint();
+    redraw();
+  }
+}
+
+/**
+ * Partial erase: split strokes at erased points into contiguous segments.
+ *
+ * For each stroke, mark points inside the erase radius as "erased".
+ * Then collect contiguous runs of NON-erased points — each run becomes
+ * a new independent stroke with the same color/width, preserving the
+ * original curve shape on both sides of the gap.
+ */
+function erasePartialAt(sx, sy) {
+  const worldRadius = ERASE_RADIUS_PARTIAL / scale;
+  const wp = screenToWorld(sx, sy);
+  const r2 = worldRadius * worldRadius;
+
+  let changed = false;
+  const newStrokes = [];
+
+  for (const stroke of strokes) {
+    // Mark each point: true = keep, false = erased
+    const keep = stroke.points.map(pt => {
+      const dx = pt.x - wp.x;
+      const dy = pt.y - wp.y;
+      return dx * dx + dy * dy > r2;
+    });
+
+    const anyErased = keep.some(k => !k);
+    if (!anyErased) {
+      // Nothing erased in this stroke — keep as-is
+      newStrokes.push(stroke);
+      continue;
+    }
+
+    changed = true;
+
+    // Split into contiguous groups of kept points
+    let segment = [];
+    for (let i = 0; i < stroke.points.length; i++) {
+      if (keep[i]) {
+        segment.push(stroke.points[i]);
+      } else {
+        if (segment.length >= 1) {
+          newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
+        }
+        segment = [];
+      }
+    }
+    // Flush last segment
+    if (segment.length >= 1) {
+      newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
+    }
+  }
+
+  if (changed) {
+    strokes = newStrokes;
+    updateStrokeCount();
+    updateHint();
+    redraw();
+  }
+}
+
+/** Dispatch to the correct erase handler based on current eraseMode */
+function eraseAt(sx, sy) {
+  if (eraseMode === 'partial') {
+    erasePartialAt(sx, sy);
+  } else {
+    eraseFullAt(sx, sy);
+  }
+}
+
+
+// ─── Mode Switching ───────────────────────────────────────────────────────────
+
+function setEraseMode(em) {
+  eraseMode = em;
+  eraseFullBtn.classList.toggle('active', em === 'full');
+  erasePartialBtn.classList.toggle('active', em === 'partial');
+  eraseFullBtn.setAttribute('aria-pressed', String(em === 'full'));
+  erasePartialBtn.setAttribute('aria-pressed', String(em === 'partial'));
+
+  // Swap cursor class for partial brush
+  canvas.classList.remove('mode-erase', 'mode-erase-partial');
+  canvas.classList.add(em === 'partial' ? 'mode-erase-partial' : 'mode-erase');
+}
+
+function setMode(newMode) {
+  mode = newMode;
+
+  // Update button active states
+  modeDrawBtn.classList.toggle('active', mode === 'draw');
+  modeEraseBtn.classList.toggle('active', mode === 'erase');
+  modePanBtn.classList.toggle('active', mode === 'pan');
+
+  modeDrawBtn.setAttribute('aria-pressed', String(mode === 'draw'));
+  modeEraseBtn.setAttribute('aria-pressed', String(mode === 'erase'));
+  modePanBtn.setAttribute('aria-pressed', String(mode === 'pan'));
+
+  // Show erase sub-mode only in erase mode
+  eraseSubmodeEl.classList.toggle('hidden', mode !== 'erase');
+
+  // Canvas cursor class
+  canvas.classList.remove('mode-draw', 'mode-erase', 'mode-erase-partial', 'mode-pan');
+  if (mode === 'erase') {
+    canvas.classList.add(eraseMode === 'partial' ? 'mode-erase-partial' : 'mode-erase');
+  } else {
+    canvas.classList.add(`mode-${mode}`);
+  }
+
+  // Update hint
+  const hints = {
+    draw: 'Click and drag to draw',
+    erase: eraseMode === 'partial' ? 'Drag to brush-erase points' : 'Click a stroke to erase it',
+    pan: 'Drag to pan  ·  Scroll to zoom',
+  };
+  canvasHint.textContent = hints[mode];
+  if (strokes.length > 0) canvasHint.classList.add('hidden');
+}
+
+// ─── Pointer Events ───────────────────────────────────────────────────────────
+
+canvas.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  canvas.setPointerCapture(e.pointerId);
+  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  // Any pointer contact counts as a canvas interaction
+  markInteracted();
+
+  const sp = getScreenPoint(e);
+
+  if (mode === 'draw') {
+    isDrawing = true;
+    const wp = screenToWorld(sp.x, sp.y);
+    currentStroke = { color: activeColor, width: brushWidth, points: [wp] };
+    redraw();
+  } else if (mode === 'erase') {
+    eraseAt(sp.x, sp.y);
+  } else if (mode === 'pan') {
+    if (activePointers.size === 1) {
+      panStart = sp;
+      panOffsetStart = { x: xOffset, y: yOffset };
+      canvas.classList.add('panning');
+    }
+  }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  // Always update pointer registry
+  if (activePointers.has(e.pointerId)) {
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+
+  const sp = getScreenPoint(e);
+  const wp = screenToWorld(sp.x, sp.y);
+
+  // Coords display (in world space, Y inverted for math convention)
+  coordsDisplay.textContent = `x: ${wp.x.toFixed(1)}  y: ${(-wp.y).toFixed(1)}`;
+
+  // Pinch-to-zoom (two active pointers)
+  if (activePointers.size === 2) {
+    e.preventDefault();
+    const [a, b] = [...activePointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    if (lastPinchDist > 0) {
+      const factor = dist / lastPinchDist;
+      const midX = (a.x + b.x) / 2 - canvas.getBoundingClientRect().left;
+      const midY = (a.y + b.y) / 2 - canvas.getBoundingClientRect().top;
+      applyZoom(factor, midX, midY);
+    }
+    lastPinchDist = dist;
+    return;
+  }
+  lastPinchDist = 0;
+
+  if (mode === 'draw' && isDrawing && currentStroke) {
+    e.preventDefault();
+    const last = currentStroke.points[currentStroke.points.length - 1];
+    const dx = wp.x - last.x;
+    const dy = wp.y - last.y;
+    // Threshold in world space: ~1.5px at current scale
+    if (dx * dx + dy * dy < (1.5 / scale) ** 2) return;
+    currentStroke.points.push(wp);
+    redraw();
+  } else if (mode === 'erase' && activePointers.has(e.pointerId)) {
+    e.preventDefault();
+    eraseAt(sp.x, sp.y);
+  } else if (mode === 'pan' && panStart && activePointers.size === 1) {
+    e.preventDefault();
+    xOffset = panOffsetStart.x + (sp.x - panStart.x);
+    yOffset = panOffsetStart.y + (sp.y - panStart.y);
+    redraw();
+  }
+});
+
+canvas.addEventListener('pointerup', (e) => {
+  activePointers.delete(e.pointerId);
+  lastPinchDist = 0;
+
+  if (mode === 'draw' && isDrawing) {
+    isDrawing = false;
+    if (currentStroke && currentStroke.points.length >= 1) {
+      strokes.push(currentStroke);
+    }
+    currentStroke = null;
+    updateStrokeCount();
+    updateHint();
+    redraw();
+  } else if (mode === 'pan') {
+    if (activePointers.size === 0) {
+      panStart = null;
+      panOffsetStart = null;
+      canvas.classList.remove('panning');
+    }
+  }
+});
+
+canvas.addEventListener('pointercancel', (e) => {
+  activePointers.delete(e.pointerId);
+  lastPinchDist = 0;
+  isDrawing = false;
+  currentStroke = null;
+  panStart = null;
+  panOffsetStart = null;
+  canvas.classList.remove('panning');
+  redraw();
+});
+
+canvas.addEventListener('pointerleave', (e) => {
+  if (!isDrawing && !panStart) coordsDisplay.textContent = '';
+});
+
+// ─── Wheel Zoom ───────────────────────────────────────────────────────────────
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const sp = getScreenPoint(e);
+
+  // Normalise delta: deltaMode 0 = px, 1 = lines (~16px), 2 = pages (~600px)
+  const modeScale = e.deltaMode === 2 ? 600 : e.deltaMode === 1 ? 16 : 1;
+  const delta = e.deltaY * modeScale;
+
+  // Exponential zoom: each pixel of scroll = 1.5% scale change
+  // Clamp raw factor to ±10% per wheel event to prevent jumps
+  const rawFactor = Math.exp(-delta * 0.015);
+  const factor = Math.min(1.10, Math.max(1 / 1.10, rawFactor));
+
+  applyZoom(factor, sp.x, sp.y);
+}, { passive: false });
+
+// ─── Color Helpers ────────────────────────────────────────────────────────────
+
+function setActiveColor(hex) {
+  activeColor = hex;
+  colorSwatch.style.background = hex;
+  colorPicker.value = hex;
+  paletteDots.forEach(dot => {
+    dot.classList.toggle('active', dot.dataset.color === hex);
+  });
+}
+
+// ─── Controls ────────────────────────────────────────────────────────────────
+
+colorSwatch.addEventListener('click', () => colorPicker.click());
+colorPicker.addEventListener('input', (e) => setActiveColor(e.target.value));
+paletteDots.forEach(dot => dot.addEventListener('click', () => setActiveColor(dot.dataset.color)));
+brushSlider.addEventListener('input', (e) => { brushWidth = Number(e.target.value); });
+
+modeDrawBtn.addEventListener('click', () => setMode('draw'));
+modeEraseBtn.addEventListener('click', () => setMode('erase'));
+modePanBtn.addEventListener('click', () => setMode('pan'));
+
+eraseFullBtn.addEventListener('click', () => setEraseMode('full'));
+erasePartialBtn.addEventListener('click', () => setEraseMode('partial'));
+
+zoomInBtn.addEventListener('click', () => applyZoom(ZOOM_STEP, cssW() / 2, cssH() / 2));
+zoomOutBtn.addEventListener('click', () => applyZoom(1 / ZOOM_STEP, cssW() / 2, cssH() / 2));
+zoomResetBtn.addEventListener('click', () => {
+  // Restore initial scale (same formula as init)
+  scale = Math.min(cssW(), cssH()) / 20;
+  xOffset = cssW() / 2;
+  yOffset = cssH() / 2;
+  updateZoomDisplay();
+  redraw();
+});
+
+undoBtn.addEventListener('click', () => {
+  if (strokes.length === 0) return;
+  strokes.pop();
+  updateStrokeCount();
+  updateHint();
+  redraw();
+});
+
+clearBtn.addEventListener('click', () => {
+  if (strokes.length === 0 && !currentStroke) return;
+  strokes = [];
+  currentStroke = null;
+  isDrawing = false;
+  updateStrokeCount();
+  updateHint();
+  redraw();
+});
+
+// ─── Keyboard Shortcuts ───────────────────────────────────────────────────────
+
+document.addEventListener('keydown', (e) => {
+  // Don't hijack shortcuts when user is typing in an input
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+
+  // Undo
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+    e.preventDefault();
+    undoBtn.click();
+  }
+  // Mode shortcuts
+  if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+    switch (e.key.toLowerCase()) {
+      case 'd': setMode('draw'); break;
+      case 'e': setMode('erase'); break;
+      case 'v':
+      case ' ':
+        e.preventDefault();
+        setMode('pan');
+        break;
+      case '=':
+      case '+': applyZoom(ZOOM_STEP, cssW() / 2, cssH() / 2); break;
+      case '-': applyZoom(1 / ZOOM_STEP, cssW() / 2, cssH() / 2); break;
+      case '0': zoomResetBtn.click(); break;
+    }
+  }
+});
+
+// ─── Resize Handling ──────────────────────────────────────────────────────────
+
+const resizeObserver = new ResizeObserver(() => resizeCanvas());
+resizeObserver.observe(canvas.parentElement);
+window.addEventListener('resize', resizeCanvas);
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+
+(function init() {
+  setActiveColor(activeColor);
+  brushSlider.value = brushWidth;
+
+  // Initial canvas sizing
+  const wrapper = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(wrapper.clientWidth * dpr);
+  canvas.height = Math.floor(wrapper.clientHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // Set initial scale so world range [-10, 10] is visible.
+  // We target the shorter canvas dimension so both axes fit.
+  const initRange = 20;  // world units across (i.e. -10 to 10)
+  scale = Math.min(cssW(), cssH()) / initRange;
+
+  // Center the world origin
+  xOffset = cssW() / 2;
+  yOffset = cssH() / 2;
+
+  setMode('draw');
+  updateHint();
+  updateStrokeCount();
+  updateZoomDisplay();
+  redraw();
+
+  paletteDots.forEach(dot => {
+    if (dot.dataset.color === activeColor) dot.classList.add('active');
+  });
+
+  console.log('[Draw2Function] Step 1.3 ready. Scale:', scale.toFixed(2), 'px/unit');
+})();
+
+// ─── Public API (for Step 2) ──────────────────────────────────────────────────
+
+/**
+ * Returns a deep copy of all strokes in world-space coordinates.
+ * Step 2 (curve fitting) will call this.
+ */
+function getStrokes() {
+  return JSON.parse(JSON.stringify(strokes));
+}
+
+/**
+ * Append an equation card to the left pane.
+ * Called by Step 2 after fitting a curve.
+ */
+function addEquation(equationText, color) {
+  const placeholder = document.getElementById('equation-placeholder');
+  if (placeholder) placeholder.style.display = 'none';
+
+  const card = document.createElement('div');
+  card.className = 'equation-card';
+  card.innerHTML = `
+    <span class="equation-swatch" style="background:${color}"></span>
+    <span class="equation-text">${equationText}</span>
+  `;
+  equationList.appendChild(card);
+}
