@@ -394,6 +394,143 @@ function updateStrokeCount() {
   strokeCount.textContent = n === 0 ? '0 strokes' : n === 1 ? '1 stroke' : `${n} strokes`;
 }
 
+
+// ─── Step 2.1: Stroke Normalization ──────────────────────────────────────────
+
+/**
+ * Minimum world-space distance between consecutive normalizedPoints.
+ * Points closer than this are discarded (removes near-duplicates and
+ * enforces consistent spacing independent of drawing speed).
+ * 0.1 world units ≈ 4.5 screen px at the default scale of ~45 px/unit.
+ */
+const MIN_NORMALIZED_DIST = 0.1; // world units
+
+/**
+ * Normalize a completed stroke: produce `stroke.normalizedPoints`, a
+ * cleaned world-space copy of `stroke.points` with near-duplicates and
+ * redundant points removed.
+ *
+ * Rules:
+ *   • Original `points` array is NEVER mutated.
+ *   • Iterate in order; accept a point only if it is at least
+ *     MIN_NORMALIZED_DIST from the last accepted point.
+ *   • First and last points are always preserved.
+ *   • No averaging, reordering, or smoothing — pure discard.
+ *
+ * @param {object} stroke  A stroke object (mutated: `normalizedPoints` is added).
+ */
+function normalizeStroke(stroke) {
+  const src = stroke.points;
+  if (!src || src.length === 0) {
+    stroke.normalizedPoints = [];
+    return;
+  }
+
+  const minD2 = MIN_NORMALIZED_DIST * MIN_NORMALIZED_DIST;
+  const out = [src[0]]; // always keep first point
+
+  for (let i = 1; i < src.length - 1; i++) {
+    const prev = out[out.length - 1];
+    const dx = src[i].x - prev.x;
+    const dy = src[i].y - prev.y;
+    if (dx * dx + dy * dy >= minD2) {
+      out.push(src[i]);
+    }
+  }
+
+  // Always keep the final endpoint (preserves stroke terminus exactly)
+  if (src.length > 1) {
+    out.push(src[src.length - 1]);
+  }
+
+  stroke.normalizedPoints = out;
+}
+
+
+// ─── Step 2.2: Arc-Length Resampling ─────────────────────────────────────────
+
+/**
+ * Target arc-length spacing between consecutive samples (world units).
+ * 0.25 world units ≈ 11 px at the default 45 px/unit scale.
+ * Deliberately zoom-independent: samples represent geometry, not screen pixels.
+ */
+const RESAMPLE_SPACING = 0.25; // world units
+
+/**
+ * Resample a normalised stroke by arc length, producing `stroke.samples`.
+ *
+ *   1. Compute cumulative arc-length table over normalizedPoints.
+ *   2. Walk target distances d = 0, RESAMPLE_SPACING, 2*RESAMPLE_SPACING, …
+ *   3. For each d, locate the spanning segment by binary search, then
+ *      linearly interpolate x and y.
+ *   4. Assign t = d / totalLength, clamped to [0, 1].
+ *   5. Force first sample = exact first point with t=0,
+ *         last sample  = exact last  point with t=1.
+ *
+ * Rules:
+ *   • normalizedPoints is NEVER mutated.
+ *   • No smoothing, averaging, or stroke-topology changes.
+ *   • Output is independent of zoom / pan / scale.
+ *
+ * @param {object} stroke  Mutated in-place: `stroke.samples` is set.
+ */
+function resampleStroke(stroke) {
+  const pts = stroke.normalizedPoints;
+  if (!pts || pts.length < 2) {
+    // Degenerate: emit at most the two endpoints we have
+    stroke.samples = pts
+      ? pts.map((p, i) => ({ x: p.x, y: p.y, t: i === 0 ? 0 : 1 }))
+      : [];
+    return;
+  }
+
+  // ── 1. Cumulative arc-length table ──
+  const arcLen = new Float64Array(pts.length);
+  for (let i = 1; i < pts.length; i++) {
+    const dx = pts[i].x - pts[i - 1].x;
+    const dy = pts[i].y - pts[i - 1].y;
+    arcLen[i] = arcLen[i - 1] + Math.sqrt(dx * dx + dy * dy);
+  }
+  const totalLen = arcLen[arcLen.length - 1];
+
+  // Ensure at least 2 samples even for very short strokes
+  const N = Math.max(1, Math.floor(totalLen / RESAMPLE_SPACING));
+  const samples = [];
+
+  // ── 2. Walk target distances, interpolate ──
+  let seg = 0; // current segment index (arcLen[seg] <= d <= arcLen[seg+1])
+
+  for (let i = 0; i <= N; i++) {
+    const d = Math.min(i * RESAMPLE_SPACING, totalLen);
+
+    // Advance segment pointer (linear scan is fine; resampling is dense)
+    while (seg < pts.length - 2 && arcLen[seg + 1] < d) seg++;
+
+    const segStart = arcLen[seg];
+    const segEnd   = arcLen[seg + 1];
+    const span     = segEnd - segStart;
+
+    let x, y;
+    if (span < 1e-12) {
+      // Zero-length segment (duplicate points) — use start point
+      x = pts[seg].x;
+      y = pts[seg].y;
+    } else {
+      const frac = (d - segStart) / span;
+      x = pts[seg].x + frac * (pts[seg + 1].x - pts[seg].x);
+      y = pts[seg].y + frac * (pts[seg + 1].y - pts[seg].y);
+    }
+
+    samples.push({ x, y, t: totalLen > 0 ? d / totalLen : 0 });
+  }
+
+  // ── 3. Force exact endpoints ──
+  samples[0]               = { x: pts[0].x,               y: pts[0].y,               t: 0 };
+  samples[samples.length - 1] = { x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, t: 1 };
+
+  stroke.samples = samples;
+}
+
 function updateHint() {
   // Once the user has interacted with the canvas, hide the hint permanently.
   if (hasInteracted) {
@@ -693,6 +830,8 @@ canvas.addEventListener('pointerup', (e) => {
   if (mode === 'draw' && isDrawing) {
     isDrawing = false;
     if (currentStroke && currentStroke.points.length >= 1) {
+      normalizeStroke(currentStroke);    // Step 2.1: remove near-duplicates
+      resampleStroke(currentStroke);     // Step 2.2: uniform arc-length samples
       strokes.push(currentStroke);
     }
     currentStroke = null;
