@@ -53,9 +53,10 @@ const strokeCount = document.getElementById('stroke-count');
 const coordsDisplay = document.getElementById('coords-display');
 const zoomDisplay = document.getElementById('zoom-display');
 const canvasHint = document.getElementById('canvas-hint');
-const equationList = document.getElementById('equation-list');
-const toggleBtn = document.getElementById('toggle-left-pane');
+
+const resizeHandle = document.getElementById('resize-handle');
 const leftPaneContainer = document.getElementById('left-pane-container');
+const equationList = document.getElementById('equation-list');
 
 const modeDrawBtn = document.getElementById('mode-draw');
 const modeEraseBtn = document.getElementById('mode-erase');
@@ -540,8 +541,9 @@ function resampleStroke(stroke) {
 const POLY_DEGREE = 3;
 
 // ─── Step 3.3: Curve Classification ───────────────────────────────────────────
-const CLOSED_LOOP_DIST = 0.5; // world units
-const MAX_DX_SIGN_CHANGES = 2; // heuristic threshold
+const CLOSED_LOOP_DIST = 1.0;   // world units — max gap between first & last sample
+const MIN_POINTS_LOOP = 10;     // minimum samples to qualify as a closed loop
+const MAX_DX_SIGN_CHANGES = 1;  // max x-direction reversals to still count as a function
 
 /**
  * Build the N × (degree+1) Vandermonde design matrix A in row-major order.
@@ -630,6 +632,8 @@ function solveLeastSquares(A, N, cols, b) {
  *   • Returns zero coefficients for degenerate strokes.
  */
 function fitParametricPolynomial(stroke) {
+  if (stroke.curveType !== "parametric") return;
+
   const samples = stroke.samples;
   const cols = POLY_DEGREE + 1;
 
@@ -655,24 +659,26 @@ function fitParametricPolynomial(stroke) {
 
 function classifyCurve(stroke) {
   const samples = stroke.samples;
-  if (!samples || samples.length < 3) {
-    stroke.curveType = "parametric";
+  if (!samples || samples.length < 2) {
+    stroke.curveType = null;
     return;
   }
 
-  // --- closed curve detection ---
-  const p0 = samples[0];
-  const pN = samples[samples.length - 1];
-  const dx0 = pN.x - p0.x;
-  const dy0 = pN.y - p0.y;
-  const endDist = Math.hypot(dx0, dy0);
-
-  if (endDist < CLOSED_LOOP_DIST) {
-    stroke.curveType = "closed";
-    return;
+  // ── 1. CLOSED LOOP CHECK (must come first) ────────────────────────────────
+  //    Requires enough points so that a short vertical flick isn't a "loop".
+  if (samples.length >= MIN_POINTS_LOOP) {
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    const dist = Math.hypot(last.x - first.x, last.y - first.y);
+    if (dist <= CLOSED_LOOP_DIST) {
+      stroke.curveType = "closed";
+      return;  // STOP — do not fall through to function/parametric
+    }
   }
 
-  // --- function-like detection (vertical line heuristic) ---
+  // ── 2. FUNCTION CHECK (vertical-line test) ────────────────────────────────
+  //    Count how many times the x-direction reverses between consecutive
+  //    samples. A true y=f(x) has dx always the same sign (monotone in x).
   let lastSign = 0;
   let signChanges = 0;
 
@@ -681,15 +687,64 @@ function classifyCurve(stroke) {
     const sign = Math.sign(dx);
     if (sign !== 0 && lastSign !== 0 && sign !== lastSign) {
       signChanges++;
-      if (signChanges > MAX_DX_SIGN_CHANGES) break;
+      if (signChanges > MAX_DX_SIGN_CHANGES) break; // early exit
     }
     if (sign !== 0) lastSign = sign;
   }
 
   if (signChanges <= MAX_DX_SIGN_CHANGES) {
     stroke.curveType = "function";
+    return;
+  }
+
+  // ── 3. PARAMETRIC FALLBACK ────────────────────────────────────────────────
+  stroke.curveType = "parametric";
+}
+
+// ─── Step 3.4.1: Explicit Function Fitting ────────────────────────────────────
+
+function fitExplicitFunction(stroke) {
+  if (stroke.curveType !== "function") return;
+
+  const samples = stroke.samples;
+  const cols = POLY_DEGREE + 1;
+  const N = samples.length;
+
+  if (!samples || N < cols) {
+    stroke.explicitFit = null;
+    return;
+  }
+
+  const eps = 1e-6;
+  let minX = Infinity, maxX = -Infinity;
+  for (const p of samples) {
+    minX = Math.min(minX, p.x);
+    maxX = Math.max(maxX, p.x);
+  }
+  if (maxX - minX < eps) {
+    // vertical line
+    stroke.explicitFit = { vertical: true, x: (minX + maxX) / 2 };
+    return;
+  }
+
+  // Build design matrix using x instead of t
+  const A = new Float64Array(N * cols);
+  for (let i = 0; i < N; i++) {
+    let xp = 1;
+    const x = samples[i].x;
+    for (let j = 0; j < cols; j++) {
+      A[i * cols + j] = xp;
+      xp *= x;
+    }
+  }
+
+  const yVals = samples.map(p => p.y);
+  const coeffs = solveLeastSquares(A, N, cols, yVals);
+
+  if (coeffs) {
+    stroke.explicitFit = { degree: POLY_DEGREE, coeffs };
   } else {
-    stroke.curveType = "parametric";
+    stroke.explicitFit = null;
   }
 }
 
@@ -742,39 +797,115 @@ function formatPolynomial(varName, coeffs) {
   return out;
 }
 
-/**
- * Generate human-readable equation strings from stroke.parametricFit.
- * Stores them in stroke.equationStrings = { x, y }.
- */
-function generateEquationStrings(stroke) {
-  const fit = stroke.parametricFit;
-  if (!fit) {
-    stroke.equationStrings = { x: 'x(t) = ?', y: 'y(t) = ?' };
-    return;
-  }
-  
-  // Check if stroke is effectively empty (zero-length / single tap)
-  const allZero = fit.ax.every(a => Math.abs(a) < 1e-6) &&
-                  fit.ay.every(b => Math.abs(b) < 1e-6);
-  if (allZero) {
-    stroke.equationStrings = null; // mark invalid
-    return;
+function formatExplicitPolynomial(varName, coeffs) {
+  const terms = [];
+
+  for (let i = 0; i < coeffs.length; i++) {
+    const c = coeffs[i];
+    if (Math.abs(c) < COEFF_EPSILON) continue;
+
+    const absC = Math.abs(c);
+    const sign = c < 0 ? '-' : '+';
+    const numStr = parseFloat(absC.toFixed(COEFF_DECIMALS)).toString();
+
+    let term;
+    if (i === 0) {
+      term = numStr;                                      // constant
+    } else if (i === 1) {
+      term = numStr + '\u00b7x';                           // linear
+    } else {
+      term = numStr + '\u00b7x' + (SUPERSCRIPTS[i] || ('^' + i));  // quadratic+
+    }
+    terms.push({ sign, term, isFirst: terms.length === 0 });
   }
 
-  const ay = fit.ay.map(c => -c);
-  stroke.equationStrings = {
-    x: formatPolynomial('x(t)', fit.ax),
-    y: formatPolynomial('y(t)', ay),
-  };
+  if (terms.length === 0) return varName + ' = 0';
+
+  let out = varName + ' = ';
+  terms.forEach(({ sign, term, isFirst }) => {
+    if (isFirst) {
+      out += (sign === '-' ? '-' : '') + term;
+    } else {
+      out += ' ' + sign + ' ' + term;
+    }
+  });
+  return out;
+}
+
+function isDegenerateExplicit(explicitFit) {
+  if (!explicitFit) return true;
+  if (explicitFit.vertical) return false;
+  if (!explicitFit.coeffs) return true;
+  return explicitFit.coeffs.every(c => Math.abs(c) < 1e-6);
+}
+
+// ─── Step 3.4: Curve Routing & Equation Display ───────────────────────────────
+
+/**
+ * Returns equation display info based on the stroke's curveType.
+ * Returns null for noise/tiny strokes to prevent empty cards.
+ */
+function getEquationDisplay(stroke) {
+  if (!stroke.curveType) return null;
+
+  if (stroke.curveType === "closed") {
+    return {
+      type: "closed",
+      lines: [
+        "Closed loop detected",
+        "Equation coming soon…"
+      ]
+    };
+  }
+
+  if (stroke.curveType === "function") {
+    if (!stroke.explicitFit || isDegenerateExplicit(stroke.explicitFit)) return null;
+
+    if (stroke.explicitFit.vertical) {
+      return {
+        type: "explicit",
+        lines: [
+          `x = ${stroke.explicitFit.x.toFixed(3)}`
+        ]
+      };
+    }
+
+    return {
+      type: "explicit",
+      lines: [
+        formatExplicitPolynomial("y", stroke.explicitFit.coeffs)
+      ]
+    };
+  }
+
+  if (stroke.curveType === "parametric") {
+    const fit = stroke.parametricFit;
+    if (!fit) return null;
+
+    // Filter out tiny zero-length strokes
+    const allZero = fit.ax.every(a => Math.abs(a) < 1e-6) &&
+      fit.ay.every(b => Math.abs(b) < 1e-6);
+    if (allZero) return null;
+
+    const ay = fit.ay.map(c => -c);
+    return {
+      type: "parametric",
+      lines: [
+        formatPolynomial('x(t)', fit.ax),
+        formatPolynomial('y(t)', ay)
+      ]
+    };
+  }
+
+  return null;
 }
 
 /**
  * Rebuild the left pane equation list from the current `strokes` array.
- * Creates one card per stroke with color swatch and x(t)/y(t) lines.
- * Shows the placeholder illustration when no strokes exist.
+ * Creates one card per stroke with color swatch and appropriate text lines.
+ * Shows the placeholder illustration when no valid strokes exist.
  */
 function renderEquationPanel() {
-  // Keep the placeholder element, remove only stroke cards
   const existing = equationList.querySelectorAll('.eq-card');
   existing.forEach(el => el.remove());
 
@@ -782,8 +913,9 @@ function renderEquationPanel() {
   let validCount = 0;
 
   strokes.forEach((stroke, idx) => {
-    if (!stroke.equationStrings) return;
-    
+    const eqInfo = getEquationDisplay(stroke);
+    if (!eqInfo) return;
+
     validCount++;
 
     const card = document.createElement('div');
@@ -800,15 +932,12 @@ function renderEquationPanel() {
     const body = document.createElement('div');
     body.className = 'eq-body';
 
-    const xLine = document.createElement('div');
-    xLine.className = 'eq-line';
-    xLine.textContent = stroke.equationStrings.x;
-    body.appendChild(xLine);
-
-    const yLine = document.createElement('div');
-    yLine.className = 'eq-line';
-    yLine.textContent = stroke.equationStrings.y;
-    body.appendChild(yLine);
+    eqInfo.lines.forEach(text => {
+      const line = document.createElement('div');
+      line.className = 'eq-line';
+      line.textContent = text;
+      body.appendChild(line);
+    });
 
     card.appendChild(body);
     equationList.appendChild(card);
@@ -896,7 +1025,7 @@ function strokeScreenDistance(stroke, sx, sy) {
 }
 
 const ERASE_RADIUS_FULL = 20; // px screen — full-stroke proximity threshold
-const ERASE_RADIUS_PARTIAL = 20; // px screen — partial brush radius
+const ERASE_RADIUS_PARTIAL = 40; // px screen — partial brush radius
 
 /**
  * Full-stroke erase: find and remove the nearest stroke within threshold.
@@ -913,9 +1042,6 @@ function eraseFullAt(sx, sy) {
   }
   if (closest !== -1) {
     strokes.splice(closest, 1);
-    strokes.forEach(stroke => {
-      generateEquationStrings(stroke); // recalc x(t)/y(t)
-    });
     updateStrokeCount();
     updateHint();
     renderEquationPanel();
@@ -977,12 +1103,15 @@ function erasePartialAt(sx, sy) {
   if (changed) {
     strokes = newStrokes;
     strokes.forEach(stroke => {
-      // Re-run the full geometry pipeline for potentially new segments
+      // Re-run the full geometry pipeline securely
       normalizeStroke(stroke);
       resampleStroke(stroke);
-      fitParametricPolynomial(stroke);
       classifyCurve(stroke);                   // Step 3.3: curve classification
-      generateEquationStrings(stroke);
+      if (stroke.curveType === 'parametric') {
+        fitParametricPolynomial(stroke);       // Step 3.1: cubic parametric fit
+      } else if (stroke.curveType === 'function') {
+        fitExplicitFunction(stroke);             // Step 3.4.1: fit y = f(x)
+      }
     });
     updateStrokeCount();
     updateHint();
@@ -1133,9 +1262,12 @@ canvas.addEventListener('pointerup', (e) => {
     if (currentStroke && currentStroke.points.length >= 1) {
       normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
       resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
-      fitParametricPolynomial(currentStroke);   // Step 3.1: cubic parametric fit
       classifyCurve(currentStroke);             // Step 3.3: curve classification
-      generateEquationStrings(currentStroke);   // Step 3.2: format equation strings
+      if (currentStroke.curveType === 'parametric') {
+        fitParametricPolynomial(currentStroke); // Step 3.1: cubic parametric fit
+      } else if (currentStroke.curveType === 'function') {
+        fitExplicitFunction(currentStroke);     // Step 3.4.1: fit y = f(x)
+      }
       strokes.push(currentStroke);
     }
     currentStroke = null;
@@ -1232,7 +1364,7 @@ undoBtn.addEventListener('click', () => {
 
 clearBtn.addEventListener('click', () => {
   if (strokes.length === 0 && !currentStroke) return;
-  strokes = [];
+  strokes.length = 0; // safely empty the referenced array
   currentStroke = null;
   isDrawing = false;
   updateStrokeCount();
@@ -1241,8 +1373,39 @@ clearBtn.addEventListener('click', () => {
   redraw();
 });
 
-toggleBtn.addEventListener('click', () => {
-  leftPaneContainer.classList.toggle('collapsed');
+// ─── Step 3.2.X: Resizable Left Pane (No Collapse) ───────────────────────────
+const MIN_WIDTH = 220;
+const MAX_WIDTH = Math.min(600, window.innerWidth * 0.45);
+let isResizing = false;
+let resizeStartX = 0;
+let resizeStartWidth = 0;
+
+resizeHandle.addEventListener('pointerdown', (e) => {
+  isResizing = true;
+  resizeStartX = e.clientX;
+  resizeStartWidth = leftPaneContainer.getBoundingClientRect().width;
+
+  // Disable CSS transitions temporarily to ensure smooth drag tracking
+  leftPaneContainer.style.transition = 'none';
+  document.body.style.cursor = 'col-resize';
+  e.preventDefault();
+});
+
+window.addEventListener('pointermove', (e) => {
+  if (!isResizing) return;
+  const deltaX = e.clientX - resizeStartX;
+  let newWidth = resizeStartWidth + deltaX;
+
+  // Directly clamp during drag
+  newWidth = Math.max(MIN_WIDTH, Math.min(newWidth, MAX_WIDTH));
+  leftPaneContainer.style.width = newWidth + 'px';
+});
+
+window.addEventListener('pointerup', (e) => {
+  if (!isResizing) return;
+  isResizing = false;
+  document.body.style.cursor = '';
+  leftPaneContainer.style.transition = '';
 });
 
 // ─── Keyboard Shortcuts ───────────────────────────────────────────────────────
