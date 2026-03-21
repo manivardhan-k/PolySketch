@@ -54,6 +54,8 @@ const coordsDisplay = document.getElementById('coords-display');
 const zoomDisplay = document.getElementById('zoom-display');
 const canvasHint = document.getElementById('canvas-hint');
 const equationList = document.getElementById('equation-list');
+const toggleBtn = document.getElementById('toggle-left-pane');
+const leftPaneContainer = document.getElementById('left-pane-container');
 
 const modeDrawBtn = document.getElementById('mode-draw');
 const modeEraseBtn = document.getElementById('mode-erase');
@@ -507,8 +509,8 @@ function resampleStroke(stroke) {
     while (seg < pts.length - 2 && arcLen[seg + 1] < d) seg++;
 
     const segStart = arcLen[seg];
-    const segEnd   = arcLen[seg + 1];
-    const span     = segEnd - segStart;
+    const segEnd = arcLen[seg + 1];
+    const span = segEnd - segStart;
 
     let x, y;
     if (span < 1e-12) {
@@ -525,10 +527,250 @@ function resampleStroke(stroke) {
   }
 
   // ── 3. Force exact endpoints ──
-  samples[0]               = { x: pts[0].x,               y: pts[0].y,               t: 0 };
+  samples[0] = { x: pts[0].x, y: pts[0].y, t: 0 };
   samples[samples.length - 1] = { x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, t: 1 };
 
   stroke.samples = samples;
+}
+
+
+// ─── Step 3.1: Parametric Polynomial Fitting ─────────────────────────────────────
+
+/** Degree of the fitted polynomial.  Cubic (3) captures curvature well. */
+const POLY_DEGREE = 3;
+
+/**
+ * Build the N × (degree+1) Vandermonde design matrix A in row-major order.
+ * Row i = [1, t_i, t_i², …, t_i^degree].
+ *
+ * @returns {{ A: Float64Array, N: number, cols: number }}
+ */
+function buildDesignMatrix(samples, degree) {
+  const N = samples.length;
+  const cols = degree + 1;
+  const A = new Float64Array(N * cols);
+  for (let i = 0; i < N; i++) {
+    let tp = 1;
+    const t = samples[i].t;
+    for (let j = 0; j < cols; j++) {
+      A[i * cols + j] = tp;
+      tp *= t;
+    }
+  }
+  return { A, N, cols };
+}
+
+/**
+ * Solve the least-squares normal equations  AᵀA · c = Aᵀb
+ * using Gaussian elimination with partial pivoting.
+ *
+ * Returns an array of `cols` coefficients, or null if the matrix is singular.
+ */
+function solveLeastSquares(A, N, cols, b) {
+  // Build AᵀA (cols×cols) and Aᵀb (cols)
+  const ATA = new Float64Array(cols * cols);
+  const ATb = new Float64Array(cols);
+
+  for (let j = 0; j < cols; j++) {
+    for (let k = 0; k < cols; k++) {
+      let s = 0;
+      for (let i = 0; i < N; i++) s += A[i * cols + j] * A[i * cols + k];
+      ATA[j * cols + k] = s;
+    }
+    let s = 0;
+    for (let i = 0; i < N; i++) s += A[i * cols + j] * b[i];
+    ATb[j] = s;
+  }
+
+  // Build augmented matrix [ATA | ATb]
+  const aug = Array.from({ length: cols }, (_, j) => {
+    const row = new Float64Array(cols + 1);
+    for (let k = 0; k < cols; k++) row[k] = ATA[j * cols + k];
+    row[cols] = ATb[j];
+    return row;
+  });
+
+  // Gaussian elimination with partial pivoting → reduced row echelon form
+  for (let col = 0; col < cols; col++) {
+    // Find the row with the largest absolute value in this column
+    let maxVal = Math.abs(aug[col][col]), maxRow = col;
+    for (let r = col + 1; r < cols; r++) {
+      if (Math.abs(aug[r][col]) > maxVal) { maxVal = Math.abs(aug[r][col]); maxRow = r; }
+    }
+    if (maxRow !== col) [aug[col], aug[maxRow]] = [aug[maxRow], aug[col]];
+    if (Math.abs(aug[col][col]) < 1e-12) return null; // singular / under-determined
+
+    // Normalise pivot row, then eliminate above and below
+    const piv = aug[col][col];
+    for (let k = col; k <= cols; k++) aug[col][k] /= piv;
+    for (let r = 0; r < cols; r++) {
+      if (r === col) continue;
+      const f = aug[r][col];
+      for (let k = col; k <= cols; k++) aug[r][k] -= f * aug[col][k];
+    }
+  }
+
+  return Array.from({ length: cols }, (_, j) => aug[j][cols]);
+}
+
+/**
+ * Fit degree-3 parametric polynomials x(t) and y(t) to stroke.samples
+ * using ordinary least squares.
+ *
+ * Stores:
+ *   stroke.parametricFit = { degree: 3, ax: [a0…a3], ay: [b0…b3] }
+ *
+ * Rules:
+ *   • samples is NEVER mutated.
+ *   • No smoothing, sorting, or external libraries.
+ *   • Returns zero coefficients for degenerate strokes.
+ */
+function fitParametricPolynomial(stroke) {
+  const samples = stroke.samples;
+  const cols = POLY_DEGREE + 1;
+
+  const zero = () => new Array(cols).fill(0);
+
+  if (!samples || samples.length < cols) {
+    stroke.parametricFit = { degree: POLY_DEGREE, ax: zero(), ay: zero() };
+    return;
+  }
+
+  const { A, N } = buildDesignMatrix(samples, POLY_DEGREE);
+  const xVals = samples.map(s => s.x);
+  const yVals = samples.map(s => s.y);
+
+  const ax = solveLeastSquares(A, N, cols, xVals) ?? zero();
+  const ay = solveLeastSquares(A, N, cols, yVals) ?? zero();
+
+  stroke.parametricFit = { degree: POLY_DEGREE, ax, ay };
+}
+
+
+// ─── Step 3.2: Equation Strings & Left-Pane Display ─────────────────────────────
+
+/**
+ * Convert a parametric coefficient array into a readable polynomial string.
+ * e.g. [1.5, -0.3, 0, 0.12] → "1.5 - 0.3\u00b7t + 0.12\u00b7t\u00b3"
+ *
+ * - Near-zero coefficients (|c| < COEFF_EPSILON) are omitted
+ * - Signs are written as " + " / " - " between terms
+ * - t^1 is written as "t", t^2 as "t\u00b2", t^3 as "t\u00b3"
+ */
+const COEFF_EPSILON = 0.0005; // treat smaller values as zero
+const COEFF_DECIMALS = 3;     // decimal places in displayed coefficients
+const SUPERSCRIPTS = ['', '', '\u00b2', '\u00b3', '\u2074', '\u2075'];
+
+function formatPolynomial(varName, coeffs) {
+  const terms = [];
+
+  for (let i = 0; i < coeffs.length; i++) {
+    const c = coeffs[i];
+    if (Math.abs(c) < COEFF_EPSILON) continue;
+
+    const absC = Math.abs(c);
+    const sign = c < 0 ? '-' : '+';
+    const numStr = parseFloat(absC.toFixed(COEFF_DECIMALS)).toString();
+
+    let term;
+    if (i === 0) {
+      term = numStr;                                      // constant
+    } else if (i === 1) {
+      term = numStr + '\u00b7t';                           // linear
+    } else {
+      term = numStr + '\u00b7t' + (SUPERSCRIPTS[i] || ('^' + i));  // quadratic+
+    }
+    terms.push({ sign, term, isFirst: terms.length === 0 });
+  }
+
+  if (terms.length === 0) return varName + ' = 0';
+
+  let out = varName + ' = ';
+  terms.forEach(({ sign, term, isFirst }) => {
+    if (isFirst) {
+      out += (sign === '-' ? '-' : '') + term;
+    } else {
+      out += ' ' + sign + ' ' + term;
+    }
+  });
+  return out;
+}
+
+/**
+ * Generate human-readable equation strings from stroke.parametricFit.
+ * Stores them in stroke.equationStrings = { x, y }.
+ */
+function generateEquationStrings(stroke) {
+  const fit = stroke.parametricFit;
+  if (!fit) {
+    stroke.equationStrings = { x: 'x(t) = ?', y: 'y(t) = ?' };
+    return;
+  }
+  
+  // Check if stroke is effectively empty (zero-length / single tap)
+  const allZero = fit.ax.every(a => Math.abs(a) < 1e-6) &&
+                  fit.ay.every(b => Math.abs(b) < 1e-6);
+  if (allZero) {
+    stroke.equationStrings = null; // mark invalid
+    return;
+  }
+
+  const ay = fit.ay.map(c => -c);
+  stroke.equationStrings = {
+    x: formatPolynomial('x(t)', fit.ax),
+    y: formatPolynomial('y(t)', ay),
+  };
+}
+
+/**
+ * Rebuild the left pane equation list from the current `strokes` array.
+ * Creates one card per stroke with color swatch and x(t)/y(t) lines.
+ * Shows the placeholder illustration when no strokes exist.
+ */
+function renderEquationPanel() {
+  // Keep the placeholder element, remove only stroke cards
+  const existing = equationList.querySelectorAll('.eq-card');
+  existing.forEach(el => el.remove());
+
+  const placeholder = document.getElementById('equation-placeholder');
+  let validCount = 0;
+
+  strokes.forEach((stroke, idx) => {
+    if (!stroke.equationStrings) return;
+    
+    validCount++;
+
+    const card = document.createElement('div');
+    card.className = 'eq-card';
+    card.setAttribute('data-stroke-index', idx);
+
+    // Colour swatch strip on the left
+    const swatch = document.createElement('div');
+    swatch.className = 'eq-swatch';
+    swatch.style.background = stroke.color || '#7c3aed';
+    card.appendChild(swatch);
+
+    // Text block
+    const body = document.createElement('div');
+    body.className = 'eq-body';
+
+    const xLine = document.createElement('div');
+    xLine.className = 'eq-line';
+    xLine.textContent = stroke.equationStrings.x;
+    body.appendChild(xLine);
+
+    const yLine = document.createElement('div');
+    yLine.className = 'eq-line';
+    yLine.textContent = stroke.equationStrings.y;
+    body.appendChild(yLine);
+
+    card.appendChild(body);
+    equationList.appendChild(card);
+  });
+
+  if (placeholder) {
+    placeholder.style.display = validCount === 0 ? '' : 'none';
+  }
 }
 
 function updateHint() {
@@ -625,8 +867,12 @@ function eraseFullAt(sx, sy) {
   }
   if (closest !== -1) {
     strokes.splice(closest, 1);
+    strokes.forEach(stroke => {
+      generateEquationStrings(stroke); // recalc x(t)/y(t)
+    });
     updateStrokeCount();
     updateHint();
+    renderEquationPanel();
     redraw();
   }
 }
@@ -684,8 +930,16 @@ function erasePartialAt(sx, sy) {
 
   if (changed) {
     strokes = newStrokes;
+    strokes.forEach(stroke => {
+      // Re-run the full geometry pipeline for potentially new segments
+      normalizeStroke(stroke);
+      resampleStroke(stroke);
+      fitParametricPolynomial(stroke);
+      generateEquationStrings(stroke);
+    });
     updateStrokeCount();
     updateHint();
+    renderEquationPanel();
     redraw();
   }
 }
@@ -830,13 +1084,16 @@ canvas.addEventListener('pointerup', (e) => {
   if (mode === 'draw' && isDrawing) {
     isDrawing = false;
     if (currentStroke && currentStroke.points.length >= 1) {
-      normalizeStroke(currentStroke);    // Step 2.1: remove near-duplicates
-      resampleStroke(currentStroke);     // Step 2.2: uniform arc-length samples
+      normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
+      resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
+      fitParametricPolynomial(currentStroke);   // Step 3.1: cubic parametric fit
+      generateEquationStrings(currentStroke);   // Step 3.2: format equation strings
       strokes.push(currentStroke);
     }
     currentStroke = null;
     updateStrokeCount();
     updateHint();
+    renderEquationPanel();                      // Step 3.2: update left pane
     redraw();
   } else if (mode === 'pan') {
     if (activePointers.size === 0) {
@@ -921,6 +1178,7 @@ undoBtn.addEventListener('click', () => {
   strokes.pop();
   updateStrokeCount();
   updateHint();
+  renderEquationPanel();   // Step 3.2
   redraw();
 });
 
@@ -931,7 +1189,12 @@ clearBtn.addEventListener('click', () => {
   isDrawing = false;
   updateStrokeCount();
   updateHint();
+  renderEquationPanel();   // Step 3.2
   redraw();
+});
+
+toggleBtn.addEventListener('click', () => {
+  leftPaneContainer.classList.toggle('collapsed');
 });
 
 // ─── Keyboard Shortcuts ───────────────────────────────────────────────────────

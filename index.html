@@ -14,21 +14,28 @@
   <div id="app">
 
     <!-- ============ LEFT PANE — Equations ============ -->
-    <aside id="left-pane">
-      <div id="left-header">
-        <span class="pane-icon">ƒ(x)</span>
-        <h1>Equations</h1>
-      </div>
-
-      <div id="equation-list">
-        <div id="equation-placeholder">
-          <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-            <path d="M8 48 Q20 12 32 32 Q44 52 56 16" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none" stroke-dasharray="4 4"/>
-          </svg>
-          <p>Draw on the canvas<br>to generate equations</p>
+    <div id="left-pane-container">
+      <aside id="left-pane">
+        <div id="left-header">
+          <span class="pane-icon">ƒ(x)</span>
+          <h1>Equations</h1>
         </div>
-      </div>
-    </aside>
+
+        <div id="equation-list">
+          <div id="equation-placeholder">
+            <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <path d="M8 48 Q20 12 32 32 Q44 52 56 16" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none" stroke-dasharray="4 4"/>
+            </svg>
+            <p>Draw on the canvas<br>to generate equations</p>
+          </div>
+        </div>
+      </aside>
+      <button id="toggle-left-pane" aria-label="Toggle equations pane" title="Toggle Sidebar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 18 9 12 15 6"></polyline>
+        </svg>
+      </button>
+    </div>
 
     <!-- ============ RIGHT PANE — Drawing Canvas ============ -->
     <main id="right-pane">

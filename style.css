@@ -2,54 +2,57 @@
    Draw2Function — Global Design System
    =================================================== */
 
-*, *::before, *::after {
+*,
+*::before,
+*::after {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
 }
 
 :root {
-  --bg-deep:        #0a0b10;
-  --bg-surface:     #12141c;
-  --bg-elevated:    #1b1e2b;
-  --bg-glass:       rgba(27, 30, 43, 0.72);
+  --bg-deep: #0a0b10;
+  --bg-surface: #12141c;
+  --bg-elevated: #1b1e2b;
+  --bg-glass: rgba(27, 30, 43, 0.72);
 
-  --border:         rgba(255, 255, 255, 0.07);
-  --border-hover:   rgba(255, 255, 255, 0.14);
+  --border: rgba(255, 255, 255, 0.07);
+  --border-hover: rgba(255, 255, 255, 0.14);
 
-  --text-primary:   #f0f2ff;
+  --text-primary: #f0f2ff;
   --text-secondary: #8b92b8;
-  --text-muted:     #4a5080;
+  --text-muted: #8a8eae;
 
-  --accent:         #7c3aed;
-  --accent-glow:    rgba(124, 58, 237, 0.35);
-  --accent-light:   #a78bfa;
+  --accent: #7c3aed;
+  --accent-glow: rgba(124, 58, 237, 0.35);
+  --accent-light: #a78bfa;
 
-  --danger:         #ef4444;
-  --danger-glow:    rgba(239, 68, 68, 0.25);
+  --danger: #ef4444;
+  --danger-glow: rgba(239, 68, 68, 0.25);
 
-  --canvas-bg:      #0e0f18;
-  --grid-color:     rgba(255,255,255,0.035);
+  --canvas-bg: #0e0f18;
+  --grid-color: rgba(255, 255, 255, 0.035);
 
-  --radius-sm:      6px;
-  --radius-md:      10px;
-  --radius-lg:      16px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
 
-  --shadow-sm:      0 2px 8px rgba(0,0,0,0.4);
-  --shadow-md:      0 8px 32px rgba(0,0,0,0.5);
-  --shadow-glow:    0 0 24px var(--accent-glow);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 8px 32px rgba(0, 0, 0, 0.5);
+  --shadow-glow: 0 0 24px var(--accent-glow);
 
-  --font-sans:      'Inter', system-ui, sans-serif;
-  --font-mono:      'JetBrains Mono', 'Fira Code', monospace;
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
 
-  --toolbar-h:      60px;
-  --status-h:       32px;
+  --toolbar-h: 60px;
+  --status-h: 32px;
 }
 
 /* ===================================================
    Base
    =================================================== */
-html, body {
+html,
+body {
   height: 100%;
   overflow: hidden;
   background: var(--bg-deep);
@@ -62,10 +65,12 @@ html, body {
 
 .sr-only {
   position: absolute;
-  width: 1px; height: 1px;
-  padding: 0; margin: -1px;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
   overflow: hidden;
-  clip: rect(0,0,0,0);
+  clip: rect(0, 0, 0, 0);
   border: 0;
 }
 
@@ -86,18 +91,69 @@ html, body {
 /* ===================================================
    Left Pane
    =================================================== */
+#left-pane-container {
+  display: flex;
+  flex-direction: row;
+  height: 100%;
+  position: relative;
+  z-index: 10;
+  /* Allow the container to shrink-wrap its contents */
+}
+
 #left-pane {
-  width: 25%;
-  min-width: 240px;
-  max-width: 360px;
+  width: 25vw;        /* expanded dynamic width */
+  min-width: 260px;
+  max-width: 380px;
   height: 100%;
   display: flex;
   flex-direction: column;
   background: var(--bg-surface);
   border-right: 1px solid var(--border);
+  overflow: hidden;
+  transition: width 0.3s ease, min-width 0.3s ease;
   flex-shrink: 0;
-  position: relative;
-  z-index: 10;
+}
+
+#left-pane-container.collapsed #left-pane {
+  width: 0;
+  min-width: 0;
+  border-right: none;
+}
+
+#toggle-left-pane {
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 48px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-left: none;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.2);
+  transition: color 0.2s ease;
+}
+
+#toggle-left-pane:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+#toggle-left-pane svg {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.3s ease;
+}
+
+#left-pane-container.collapsed #toggle-left-pane svg {
+  transform: rotate(180deg);
 }
 
 #left-header {
@@ -145,6 +201,7 @@ html, body {
 #equation-list::-webkit-scrollbar {
   width: 4px;
 }
+
 #equation-list::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 2px;
@@ -163,16 +220,65 @@ html, body {
   padding: 0 20px;
   pointer-events: none;
 }
+
 #equation-placeholder svg {
   width: 72px;
   height: 72px;
   color: var(--text-muted);
   opacity: 0.5;
 }
+
 #equation-placeholder p {
   font-size: 13px;
   line-height: 1.7;
   color: var(--text-muted);
+}
+
+/* ─── Equation Cards (Step 3.2) ───────────────────────────────────────────── */
+
+.eq-card {
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  cursor: default;
+  font-size: 1rem;
+  line-height: 1.2rem;
+  flex-shrink: 0;
+}
+
+.eq-card:hover {
+  border-color: var(--border-hover);
+  box-shadow: var(--shadow-sm);
+}
+
+/* Left colour swatch strip */
+.eq-swatch {
+  width: 4px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+}
+
+/* Text block */
+.eq-body {
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.eq-line {
+  font-family: var(--font-mono);
+  font-size: .90rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Equation cards (used later) */
@@ -187,10 +293,12 @@ html, body {
   animation: slideIn 0.25s ease;
   transition: border-color 0.2s, box-shadow 0.2s;
 }
+
 .equation-card:hover {
   border-color: var(--border-hover);
   box-shadow: var(--shadow-sm);
 }
+
 .equation-swatch {
   width: 10px;
   height: 10px;
@@ -198,6 +306,7 @@ html, body {
   flex-shrink: 0;
   margin-top: 5px;
 }
+
 .equation-text {
   font-family: var(--font-mono);
   font-size: 13px;
@@ -207,8 +316,15 @@ html, body {
 }
 
 @keyframes slideIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 /* ===================================================
@@ -274,11 +390,12 @@ html, body {
   height: 30px;
   border-radius: 50%;
   background: var(--accent);
-  border: 3px solid rgba(255,255,255,0.15);
+  border: 3px solid rgba(255, 255, 255, 0.15);
   cursor: pointer;
   transition: transform 0.15s, box-shadow 0.15s;
   box-shadow: 0 0 0 2px transparent;
 }
+
 #color-swatch:hover {
   transform: scale(1.1);
   box-shadow: 0 0 0 2px var(--accent-light);
@@ -291,7 +408,10 @@ html, body {
   color: var(--text-secondary);
   transition: color 0.15s;
 }
-.tool-label:hover { color: var(--text-primary); }
+
+.tool-label:hover {
+  color: var(--text-primary);
+}
 
 /* Palette quick-picks */
 #palette {
@@ -310,10 +430,17 @@ html, body {
   border: 2px solid transparent;
   cursor: pointer;
   transition: transform 0.15s, border-color 0.15s;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
 }
-.palette-dot:hover       { transform: scale(1.2); }
-.palette-dot.active      { border-color: #fff; transform: scale(1.15); }
+
+.palette-dot:hover {
+  transform: scale(1.2);
+}
+
+.palette-dot.active {
+  border-color: #fff;
+  transform: scale(1.15);
+}
 
 /* Brush size */
 #brush-control {
@@ -324,6 +451,7 @@ html, body {
   border-left: 1px solid var(--border);
   margin-left: 2px;
 }
+
 #brush-size {
   -webkit-appearance: none;
   appearance: none;
@@ -335,6 +463,7 @@ html, body {
   cursor: pointer;
   border: 1px solid var(--border);
 }
+
 #brush-size::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 14px;
@@ -344,6 +473,7 @@ html, body {
   border: 2px solid var(--bg-deep);
   box-shadow: 0 0 4px var(--accent-glow);
 }
+
 #brush-size::-moz-range-thumb {
   width: 14px;
   height: 14px;
@@ -372,6 +502,7 @@ html, body {
   white-space: nowrap;
   flex-shrink: 0;
 }
+
 .tool-btn:hover {
   background: var(--bg-glass);
   border-color: var(--border-hover);
@@ -379,6 +510,7 @@ html, body {
   transform: translateY(-1px);
   box-shadow: var(--shadow-sm);
 }
+
 .tool-btn:active {
   transform: translateY(0);
   box-shadow: none;
@@ -409,6 +541,7 @@ html, body {
   border-radius: var(--radius-sm);
   transition: all 0.18s;
 }
+
 .tool-btn--mode:hover {
   background: var(--bg-elevated);
   color: var(--text-primary);
@@ -416,18 +549,21 @@ html, body {
   transform: none;
   box-shadow: none;
 }
+
 .tool-btn--mode.active {
   background: var(--accent);
   border-color: rgba(167, 139, 250, 0.4);
   color: #fff;
   box-shadow: 0 0 10px var(--accent-glow);
 }
+
 /* Erase active = amber tone */
 #mode-erase.active {
   background: #92400e;
   border-color: rgba(217, 119, 6, 0.5);
   box-shadow: 0 0 10px rgba(217, 119, 6, 0.3);
 }
+
 /* Pan active = teal tone */
 #mode-pan.active {
   background: #0e4f4f;
@@ -448,8 +584,15 @@ html, body {
 }
 
 @keyframes fadeIn {
-  from { opacity: 0; transform: scale(0.95); }
-  to   { opacity: 1; transform: scale(1); }
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .tool-btn--erase-sub {
@@ -462,6 +605,7 @@ html, body {
   transition: all 0.15s;
   gap: 4px;
 }
+
 .tool-btn--erase-sub:hover {
   background: var(--bg-elevated);
   color: var(--text-primary);
@@ -469,6 +613,7 @@ html, body {
   transform: none;
   box-shadow: none;
 }
+
 .tool-btn--erase-sub.active {
   background: #92400e;
   border-color: rgba(217, 119, 6, 0.55);
@@ -503,11 +648,25 @@ html, body {
 }
 
 /* Cursor overrides per mode */
-#drawing-canvas.mode-draw         { cursor: crosshair; }
-#drawing-canvas.mode-erase        { cursor: cell; }
-#drawing-canvas.mode-erase-partial{ cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' stroke='white' stroke-width='1.5' fill='none' opacity='0.8'/%3E%3Ccircle cx='12' cy='12' r='1.5' fill='white' opacity='0.8'/%3E%3C/svg%3E") 12 12, cell; }
-#drawing-canvas.mode-pan          { cursor: grab; }
-#drawing-canvas.mode-pan.panning  { cursor: grabbing; }
+#drawing-canvas.mode-draw {
+  cursor: crosshair;
+}
+
+#drawing-canvas.mode-erase {
+  cursor: cell;
+}
+
+#drawing-canvas.mode-erase-partial {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' stroke='white' stroke-width='1.5' fill='none' opacity='0.8'/%3E%3Ccircle cx='12' cy='12' r='1.5' fill='white' opacity='0.8'/%3E%3C/svg%3E") 12 12, cell;
+}
+
+#drawing-canvas.mode-pan {
+  cursor: grab;
+}
+
+#drawing-canvas.mode-pan.panning {
+  cursor: grabbing;
+}
 
 /* Grid is now drawn dynamically on canvas by drawGrid() in app.js */
 
@@ -528,19 +687,34 @@ html, body {
   align-items: center;
   gap: 8px;
 }
+
 #canvas-hint::before {
   content: '';
   display: inline-block;
-  width: 6px; height: 6px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--text-muted);
   animation: pulse 2s ease-in-out infinite;
 }
+
 @keyframes pulse {
-  0%, 100% { opacity: 0.4; transform: scale(1); }
-  50%       { opacity: 1;   transform: scale(1.4); }
+
+  0%,
+  100% {
+    opacity: 0.4;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.4);
+  }
 }
-#canvas-hint.hidden { opacity: 0; }
+
+#canvas-hint.hidden {
+  opacity: 0;
+}
 
 /* ===================================================
    Status Bar
@@ -582,15 +756,34 @@ html, body {
    Responsive
    =================================================== */
 @media (max-width: 700px) {
-  #left-pane { display: none; }
-  #palette   { display: none; }
-  #brush-control { display: none; }
+  #left-pane {
+    display: none;
+  }
+
+  #palette {
+    display: none;
+  }
+
+  #brush-control {
+    display: none;
+  }
 }
 
 @media (max-width: 900px) {
+
   /* Hide text labels on mode buttons, keep icons */
-  .tool-btn--mode { padding: 5px 8px; }
-  .tool-btn--mode svg { pointer-events: none; }
+  .tool-btn--mode {
+    padding: 5px 8px;
+  }
+
+  .tool-btn--mode svg {
+    pointer-events: none;
+  }
+
   /* The text content is hidden via font-size trick since we can't target text nodes */
-  #mode-draw span, #mode-erase span, #mode-pan span { display: none; }
+  #mode-draw span,
+  #mode-erase span,
+  #mode-pan span {
+    display: none;
+  }
 }
