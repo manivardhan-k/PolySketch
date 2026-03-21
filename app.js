@@ -539,6 +539,10 @@ function resampleStroke(stroke) {
 /** Degree of the fitted polynomial.  Cubic (3) captures curvature well. */
 const POLY_DEGREE = 3;
 
+// ─── Step 3.3: Curve Classification ───────────────────────────────────────────
+const CLOSED_LOOP_DIST = 0.5; // world units
+const MAX_DX_SIGN_CHANGES = 2; // heuristic threshold
+
 /**
  * Build the N × (degree+1) Vandermonde design matrix A in row-major order.
  * Row i = [1, t_i, t_i², …, t_i^degree].
@@ -646,6 +650,48 @@ function fitParametricPolynomial(stroke) {
   stroke.parametricFit = { degree: POLY_DEGREE, ax, ay };
 }
 
+
+// ─── Step 3.3: Curve Classification ───────────────────────────────────────────
+
+function classifyCurve(stroke) {
+  const samples = stroke.samples;
+  if (!samples || samples.length < 3) {
+    stroke.curveType = "parametric";
+    return;
+  }
+
+  // --- closed curve detection ---
+  const p0 = samples[0];
+  const pN = samples[samples.length - 1];
+  const dx0 = pN.x - p0.x;
+  const dy0 = pN.y - p0.y;
+  const endDist = Math.hypot(dx0, dy0);
+
+  if (endDist < CLOSED_LOOP_DIST) {
+    stroke.curveType = "closed";
+    return;
+  }
+
+  // --- function-like detection (vertical line heuristic) ---
+  let lastSign = 0;
+  let signChanges = 0;
+
+  for (let i = 1; i < samples.length; i++) {
+    const dx = samples[i].x - samples[i - 1].x;
+    const sign = Math.sign(dx);
+    if (sign !== 0 && lastSign !== 0 && sign !== lastSign) {
+      signChanges++;
+      if (signChanges > MAX_DX_SIGN_CHANGES) break;
+    }
+    if (sign !== 0) lastSign = sign;
+  }
+
+  if (signChanges <= MAX_DX_SIGN_CHANGES) {
+    stroke.curveType = "function";
+  } else {
+    stroke.curveType = "parametric";
+  }
+}
 
 // ─── Step 3.2: Equation Strings & Left-Pane Display ─────────────────────────────
 
@@ -935,6 +981,7 @@ function erasePartialAt(sx, sy) {
       normalizeStroke(stroke);
       resampleStroke(stroke);
       fitParametricPolynomial(stroke);
+      classifyCurve(stroke);                   // Step 3.3: curve classification
       generateEquationStrings(stroke);
     });
     updateStrokeCount();
@@ -1087,6 +1134,7 @@ canvas.addEventListener('pointerup', (e) => {
       normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
       resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
       fitParametricPolynomial(currentStroke);   // Step 3.1: cubic parametric fit
+      classifyCurve(currentStroke);             // Step 3.3: curve classification
       generateEquationStrings(currentStroke);   // Step 3.2: format equation strings
       strokes.push(currentStroke);
     }
