@@ -1,3 +1,5 @@
 .DS_Store
 node_modules/
 walkthrough.md
+test.csv
+implementation_plan.md.resolved

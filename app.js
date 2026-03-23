@@ -57,6 +57,9 @@ const canvasHint = document.getElementById('canvas-hint');
 const resizeHandle = document.getElementById('resize-handle');
 const leftPaneContainer = document.getElementById('left-pane-container');
 const equationList = document.getElementById('equation-list');
+const leftPane = document.getElementById('left-pane');
+const paneResizer = document.getElementById('pane-resizer');
+const toggleBtn = document.getElementById('toggle-left-pane');
 
 const modeDrawBtn = document.getElementById('mode-draw');
 const modeEraseBtn = document.getElementById('mode-erase');
@@ -68,46 +71,49 @@ const eraseSubmodeEl = document.getElementById('erase-submode');
 const eraseFullBtn = document.getElementById('erase-full');
 const erasePartialBtn = document.getElementById('erase-partial');
 
+const csvUploadBtn = document.getElementById('csv-upload-btn');
+const csvFileInput = document.getElementById('csv-file-input');
+
 // ─── Canvas Sizing ───────────────────────────────────────────────────────────
 
 function resizeCanvas() {
-  const wrapper = canvas.parentElement;
-  const dpr = window.devicePixelRatio || 1;
+	const wrapper = canvas.parentElement;
+	const dpr = window.devicePixelRatio || 1;
 
-  const w = wrapper.clientWidth;
-  const h = wrapper.clientHeight;
+	const w = wrapper.clientWidth;
+	const h = wrapper.clientHeight;
 
-  if (canvas.width === Math.floor(w * dpr) && canvas.height === Math.floor(h * dpr)) return;
+	if (canvas.width === Math.floor(w * dpr) && canvas.height === Math.floor(h * dpr)) return;
 
-  // Keep world origin centered when canvas resizes
-  const prevW = canvas.width / dpr;
-  const prevH = canvas.height / dpr;
-  xOffset += (w - prevW) / 2;
-  yOffset += (h - prevH) / 2;
+	// Keep world origin centered when canvas resizes
+	const prevW = canvas.width / dpr;
+	const prevH = canvas.height / dpr;
+	xOffset += (w - prevW) / 2;
+	yOffset += (h - prevH) / 2;
 
-  canvas.width = Math.floor(w * dpr);
-  canvas.height = Math.floor(h * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	canvas.width = Math.floor(w * dpr);
+	canvas.height = Math.floor(h * dpr);
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  redraw();
+	redraw();
 }
 
 // ─── Coordinate Helpers ───────────────────────────────────────────────────────
 
 /** Convert screen coords → world coords */
 function screenToWorld(sx, sy) {
-  return {
-    x: (sx - xOffset) / scale,
-    y: (sy - yOffset) / scale,
-  };
+	return {
+		x: (sx - xOffset) / scale,
+		y: (sy - yOffset) / scale,
+	};
 }
 
 /** Convert world coords → screen coords */
 function worldToScreen(wx, wy) {
-  return {
-    x: wx * scale + xOffset,
-    y: wy * scale + yOffset,
-  };
+	return {
+		x: wx * scale + xOffset,
+		y: wy * scale + yOffset,
+	};
 }
 
 /**
@@ -115,11 +121,11 @@ function worldToScreen(wx, wy) {
  * @param {PointerEvent} e
  */
 function getScreenPoint(e) {
-  const rect = canvas.getBoundingClientRect();
-  return {
-    x: e.clientX - rect.left,
-    y: e.clientY - rect.top,
-  };
+	const rect = canvas.getBoundingClientRect();
+	return {
+		x: e.clientX - rect.left,
+		y: e.clientY - rect.top,
+	};
 }
 
 // ─── Axes ────────────────────────────────────────────────────────────────────
@@ -130,16 +136,16 @@ function getScreenPoint(e) {
  * Targets 60–150 px between labels so they never crowd each other.
  */
 function niceTickInterval(pixelsPerUnit) {
-  // Steps within each decade. We never go below 1 (integer-only labels).
-  const steps = [1, 2, 5];
-  for (let exp = 0; exp <= 8; exp++) {
-    for (const s of steps) {
-      const interval = s * Math.pow(10, exp);
-      const px = interval * pixelsPerUnit;
-      if (px >= 60 && px <= 150) return interval;
-    }
-  }
-  return 1;
+	// Steps within each decade. We never go below 1 (integer-only labels).
+	const steps = [1, 2, 5];
+	for (let exp = 0; exp <= 8; exp++) {
+		for (const s of steps) {
+			const interval = s * Math.pow(10, exp);
+			const px = interval * pixelsPerUnit;
+			if (px >= 60 && px <= 150) return interval;
+		}
+	}
+	return 1;
 }
 
 /** Width of canvas in CSS pixels */
@@ -160,159 +166,159 @@ const TICK_BIG = 7;   // half-length major tick (px)
  * Must be called before drawAxes() and strokes.
  */
 function drawGrid() {
-  const W = cssW();
-  const H = cssH();
+	const W = cssW();
+	const H = cssH();
 
-  const tickInterval = niceTickInterval(scale);
+	const tickInterval = niceTickInterval(scale);
 
-  const worldLeft = screenToWorld(0, 0).x;
-  const worldRight = screenToWorld(W, 0).x;
-  const worldTop = screenToWorld(0, 0).y;
-  const worldBot = screenToWorld(0, H).y;
+	const worldLeft = screenToWorld(0, 0).x;
+	const worldRight = screenToWorld(W, 0).x;
+	const worldTop = screenToWorld(0, 0).y;
+	const worldBot = screenToWorld(0, H).y;
 
-  ctx.save();
-  ctx.strokeStyle = GRID_COLOR;
-  ctx.lineWidth = 1;
-  ctx.setLineDash([]);
+	ctx.save();
+	ctx.strokeStyle = GRID_COLOR;
+	ctx.lineWidth = 1;
+	ctx.setLineDash([]);
 
-  // Vertical grid lines (aligned to tick interval)
-  const startX = Math.ceil(worldLeft / tickInterval) * tickInterval;
-  for (let wx = startX; wx <= worldRight + tickInterval; wx += tickInterval) {
-    const snapped = Math.round(wx / tickInterval) * tickInterval;
-    const sx = worldToScreen(snapped, 0).x;
-    if (sx < -1 || sx > W + 1) continue;
-    ctx.beginPath();
-    ctx.moveTo(sx, 0);
-    ctx.lineTo(sx, H);
-    ctx.stroke();
-  }
+	// Vertical grid lines (aligned to tick interval)
+	const startX = Math.ceil(worldLeft / tickInterval) * tickInterval;
+	for (let wx = startX; wx <= worldRight + tickInterval; wx += tickInterval) {
+		const snapped = Math.round(wx / tickInterval) * tickInterval;
+		const sx = worldToScreen(snapped, 0).x;
+		if (sx < -1 || sx > W + 1) continue;
+		ctx.beginPath();
+		ctx.moveTo(sx, 0);
+		ctx.lineTo(sx, H);
+		ctx.stroke();
+	}
 
-  // Horizontal grid lines
-  const startY = Math.ceil(worldTop / tickInterval) * tickInterval;
-  for (let wy = startY; wy <= worldBot + tickInterval; wy += tickInterval) {
-    const snapped = Math.round(wy / tickInterval) * tickInterval;
-    const sy = worldToScreen(0, snapped).y;
-    if (sy < -1 || sy > H + 1) continue;
-    ctx.beginPath();
-    ctx.moveTo(0, sy);
-    ctx.lineTo(W, sy);
-    ctx.stroke();
-  }
+	// Horizontal grid lines
+	const startY = Math.ceil(worldTop / tickInterval) * tickInterval;
+	for (let wy = startY; wy <= worldBot + tickInterval; wy += tickInterval) {
+		const snapped = Math.round(wy / tickInterval) * tickInterval;
+		const sy = worldToScreen(0, snapped).y;
+		if (sy < -1 || sy > H + 1) continue;
+		ctx.beginPath();
+		ctx.moveTo(0, sy);
+		ctx.lineTo(W, sy);
+		ctx.stroke();
+	}
 
-  ctx.restore();
+	ctx.restore();
 }
 
 function drawAxes() {
-  const W = cssW();
-  const H = cssH();
+	const W = cssW();
+	const H = cssH();
 
-  ctx.save();
+	ctx.save();
 
-  // Integer tick interval — every interval unit gets a tick AND a label
-  const tickInterval = niceTickInterval(scale);
-  // Longer tick mark every 5 ticks (visual hierarchy without hiding labels)
-  const bigEvery = 5;
+	// Integer tick interval — every interval unit gets a tick AND a label
+	const tickInterval = niceTickInterval(scale);
+	// Longer tick mark every 5 ticks (visual hierarchy without hiding labels)
+	const bigEvery = 5;
 
-  const origin = worldToScreen(0, 0);
+	const origin = worldToScreen(0, 0);
 
-  // ── Axis lines (bright, 2px) ──
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = AXIS_COLOR;
-  ctx.setLineDash([]);
+	// ── Axis lines (bright, 2px) ──
+	ctx.lineWidth = 2;
+	ctx.strokeStyle = AXIS_COLOR;
+	ctx.setLineDash([]);
 
-  ctx.beginPath();
-  ctx.moveTo(0, origin.y);
-  ctx.lineTo(W, origin.y);
-  ctx.stroke();
+	ctx.beginPath();
+	ctx.moveTo(0, origin.y);
+	ctx.lineTo(W, origin.y);
+	ctx.stroke();
 
-  ctx.beginPath();
-  ctx.moveTo(origin.x, 0);
-  ctx.lineTo(origin.x, H);
-  ctx.stroke();
+	ctx.beginPath();
+	ctx.moveTo(origin.x, 0);
+	ctx.lineTo(origin.x, H);
+	ctx.stroke();
 
-  // ── Ticks & labels ──
-  const monoFont = getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace';
-  ctx.font = `11px ${monoFont}`;
+	// ── Ticks & labels ──
+	const monoFont = getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim() || 'monospace';
+	ctx.font = `11px ${monoFont}`;
 
-  // Visible world bounds (computed fresh every redraw)
-  const worldLeft = (0 - xOffset) / scale;
-  const worldRight = (W - xOffset) / scale;
-  const worldTop = (0 - yOffset) / scale;
-  const worldBot = (H - yOffset) / scale;
+	// Visible world bounds (computed fresh every redraw)
+	const worldLeft = (0 - xOffset) / scale;
+	const worldRight = (W - xOffset) / scale;
+	const worldTop = (0 - yOffset) / scale;
+	const worldBot = (H - yOffset) / scale;
 
-  // Helper: is this tick value a multiple of bigEvery ticks (for larger mark)?
-  function isBigTick(v) {
-    return Math.abs(Math.round(v / (tickInterval * bigEvery)) * (tickInterval * bigEvery) - v) < tickInterval * 0.01;
-  }
+	// Helper: is this tick value a multiple of bigEvery ticks (for larger mark)?
+	function isBigTick(v) {
+		return Math.abs(Math.round(v / (tickInterval * bigEvery)) * (tickInterval * bigEvery) - v) < tickInterval * 0.01;
+	}
 
-  // ── X ticks (integer positions only) ──
-  const startX = Math.ceil(worldLeft / tickInterval) * tickInterval;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
+	// ── X ticks (integer positions only) ──
+	const startX = Math.ceil(worldLeft / tickInterval) * tickInterval;
+	ctx.textAlign = 'center';
+	ctx.textBaseline = 'top';
 
-  for (let wx = startX; wx <= worldRight + tickInterval * 0.5; wx += tickInterval) {
-    const v = Math.round(wx / tickInterval) * tickInterval; // snap
-    if (Math.abs(v) < tickInterval * 0.01) continue;        // skip origin
+	for (let wx = startX; wx <= worldRight + tickInterval * 0.5; wx += tickInterval) {
+		const v = Math.round(wx / tickInterval) * tickInterval; // snap
+		if (Math.abs(v) < tickInterval * 0.01) continue;        // skip origin
 
-    const sx = v * scale + xOffset;
-    if (sx < -2 || sx > W + 2) continue;
+		const sx = v * scale + xOffset;
+		if (sx < -2 || sx > W + 2) continue;
 
-    const big = isBigTick(v);
-    const half = big ? TICK_BIG : TICK_SMALL;
+		const big = isBigTick(v);
+		const half = big ? TICK_BIG : TICK_SMALL;
 
-    ctx.lineWidth = big ? 2 : 1;
-    ctx.strokeStyle = big ? AXIS_COLOR : TICK_COLOR;
-    ctx.beginPath();
-    ctx.moveTo(sx, origin.y - half);
-    ctx.lineTo(sx, origin.y + half);
-    ctx.stroke();
+		ctx.lineWidth = big ? 2 : 1;
+		ctx.strokeStyle = big ? AXIS_COLOR : TICK_COLOR;
+		ctx.beginPath();
+		ctx.moveTo(sx, origin.y - half);
+		ctx.lineTo(sx, origin.y + half);
+		ctx.stroke();
 
-    // Label every tick
-    ctx.fillStyle = LABEL_COLOR;
-    ctx.fillText(formatTickLabel(v), sx, origin.y + half + 4);
-  }
+		// Label every tick
+		ctx.fillStyle = LABEL_COLOR;
+		ctx.fillText(formatTickLabel(v), sx, origin.y + half + 4);
+	}
 
-  // ── Y ticks (integer positions only, Y increases downward in screen space) ──
-  const startY = Math.ceil(worldTop / tickInterval) * tickInterval;
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'middle';
+	// ── Y ticks (integer positions only, Y increases downward in screen space) ──
+	const startY = Math.ceil(worldTop / tickInterval) * tickInterval;
+	ctx.textAlign = 'right';
+	ctx.textBaseline = 'middle';
 
-  for (let wy = startY; wy <= worldBot + tickInterval * 0.5; wy += tickInterval) {
-    const v = Math.round(wy / tickInterval) * tickInterval;
-    if (Math.abs(v) < tickInterval * 0.01) continue;
+	for (let wy = startY; wy <= worldBot + tickInterval * 0.5; wy += tickInterval) {
+		const v = Math.round(wy / tickInterval) * tickInterval;
+		if (Math.abs(v) < tickInterval * 0.01) continue;
 
-    const sy = v * scale + yOffset;
-    if (sy < -2 || sy > H + 2) continue;
+		const sy = v * scale + yOffset;
+		if (sy < -2 || sy > H + 2) continue;
 
-    const big = isBigTick(v);
-    const half = big ? TICK_BIG : TICK_SMALL;
+		const big = isBigTick(v);
+		const half = big ? TICK_BIG : TICK_SMALL;
 
-    ctx.lineWidth = big ? 2 : 1;
-    ctx.strokeStyle = big ? AXIS_COLOR : TICK_COLOR;
-    ctx.beginPath();
-    ctx.moveTo(origin.x - half, sy);
-    ctx.lineTo(origin.x + half, sy);
-    ctx.stroke();
+		ctx.lineWidth = big ? 2 : 1;
+		ctx.strokeStyle = big ? AXIS_COLOR : TICK_COLOR;
+		ctx.beginPath();
+		ctx.moveTo(origin.x - half, sy);
+		ctx.lineTo(origin.x + half, sy);
+		ctx.stroke();
 
-    // Y label: negate so upward is positive (math convention)
-    ctx.fillStyle = LABEL_COLOR;
-    ctx.fillText(formatTickLabel(-v), origin.x - half - 5, sy);
-  }
+		// Y label: negate so upward is positive (math convention)
+		ctx.fillStyle = LABEL_COLOR;
+		ctx.fillText(formatTickLabel(-v), origin.x - half - 5, sy);
+	}
 
-  // ── Origin tick cross & "0" label ──
-  ctx.fillStyle = LABEL_COLOR;
-  ctx.font = `11px ${monoFont}`;
-  ctx.textAlign = 'right';
-  ctx.textBaseline = 'top';
-  ctx.fillText('0', origin.x - 5, origin.y + 4);
+	// ── Origin tick cross & "0" label ──
+	ctx.fillStyle = LABEL_COLOR;
+	ctx.font = `11px ${monoFont}`;
+	ctx.textAlign = 'right';
+	ctx.textBaseline = 'top';
+	ctx.fillText('0', origin.x - 5, origin.y + 4);
 
-  // Origin dot
-  ctx.fillStyle = AXIS_COLOR;
-  ctx.beginPath();
-  ctx.arc(origin.x, origin.y, 3.5, 0, Math.PI * 2);
-  ctx.fill();
+	// Origin dot
+	ctx.fillStyle = AXIS_COLOR;
+	ctx.beginPath();
+	ctx.arc(origin.x, origin.y, 3.5, 0, Math.PI * 2);
+	ctx.fill();
 
-  ctx.restore();
+	ctx.restore();
 }
 
 /**
@@ -320,12 +326,12 @@ function drawAxes() {
  * large values. Never shows decimals (niceTickInterval guarantees integer steps).
  */
 function formatTickLabel(v) {
-  const n = Math.round(v); // enforce integer
-  if (n === 0) return '0';
-  const abs = Math.abs(n);
-  if (abs >= 1000000) return (n / 1000000) + 'M';
-  if (abs >= 1000) return (n / 1000) + 'k';
-  return String(n);
+	const n = Math.round(v); // enforce integer
+	if (n === 0) return '0';
+	const abs = Math.abs(n);
+	if (abs >= 1000000) return (n / 1000000) + 'M';
+	if (abs >= 1000) return (n / 1000) + 'k';
+	return String(n);
 }
 
 
@@ -335,39 +341,39 @@ function formatTickLabel(v) {
  * Render a single stroke. Points are in world space.
  */
 function renderStroke(stroke) {
-  ctx.save();
+	ctx.save();
 
-  ctx.translate(xOffset, yOffset);
-  ctx.scale(scale, scale);
+	ctx.translate(xOffset, yOffset);
+	ctx.scale(scale, scale);
 
-  ctx.lineWidth = stroke.width / scale;
-  ctx.strokeStyle = stroke.color;
-  ctx.fillStyle = stroke.color;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
+	ctx.lineWidth = stroke.width / scale;
+	ctx.strokeStyle = stroke.color;
+	ctx.fillStyle = stroke.color;
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
 
-  if (stroke.points.length < 2) {
-    ctx.beginPath();
-    ctx.arc(stroke.points[0].x, stroke.points[0].y, stroke.width / (2 * scale), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    return;
-  }
+	if (stroke.points.length < 2) {
+		ctx.beginPath();
+		ctx.arc(stroke.points[0].x, stroke.points[0].y, stroke.width / (2 * scale), 0, Math.PI * 2);
+		ctx.fill();
+		ctx.restore();
+		return;
+	}
 
-  ctx.beginPath();
-  ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+	ctx.beginPath();
+	ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
 
-  for (let i = 1; i < stroke.points.length - 1; i++) {
-    const midX = (stroke.points[i].x + stroke.points[i + 1].x) / 2;
-    const midY = (stroke.points[i].y + stroke.points[i + 1].y) / 2;
-    ctx.quadraticCurveTo(stroke.points[i].x, stroke.points[i].y, midX, midY);
-  }
+	for (let i = 1; i < stroke.points.length - 1; i++) {
+		const midX = (stroke.points[i].x + stroke.points[i + 1].x) / 2;
+		const midY = (stroke.points[i].y + stroke.points[i + 1].y) / 2;
+		ctx.quadraticCurveTo(stroke.points[i].x, stroke.points[i].y, midX, midY);
+	}
 
-  const last = stroke.points[stroke.points.length - 1];
-  ctx.lineTo(last.x, last.y);
-  ctx.stroke();
+	const last = stroke.points[stroke.points.length - 1];
+	ctx.lineTo(last.x, last.y);
+	ctx.stroke();
 
-  ctx.restore();
+	ctx.restore();
 }
 
 /**
@@ -375,26 +381,26 @@ function renderStroke(stroke) {
  * 1. Dynamic grid  2. Axes & labels  3. Strokes
  */
 function redraw() {
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+	ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  drawGrid();
-  drawAxes();
+	drawGrid();
+	drawAxes();
 
-  for (const stroke of strokes) {
-    renderStroke(stroke);
-  }
+	for (const stroke of strokes) {
+		renderStroke(stroke);
+	}
 
-  if (currentStroke) {
-    renderStroke(currentStroke);
-  }
+	if (currentStroke) {
+		renderStroke(currentStroke);
+	}
 }
 
 // ─── Stroke Management ────────────────────────────────────────────────────────
 
 
 function updateStrokeCount() {
-  const n = strokes.length;
-  strokeCount.textContent = n === 0 ? '0 strokes' : n === 1 ? '1 stroke' : `${n} strokes`;
+	const n = strokes.length;
+	strokeCount.textContent = n === 0 ? '0 strokes' : n === 1 ? '1 stroke' : `${n} strokes`;
 }
 
 
@@ -414,39 +420,39 @@ const MIN_NORMALIZED_DIST = 0.1; // world units
  * redundant points removed.
  *
  * Rules:
- *   • Original `points` array is NEVER mutated.
- *   • Iterate in order; accept a point only if it is at least
- *     MIN_NORMALIZED_DIST from the last accepted point.
- *   • First and last points are always preserved.
- *   • No averaging, reordering, or smoothing — pure discard.
+ * • Original `points` array is NEVER mutated.
+ * • Iterate in order; accept a point only if it is at least
+ * MIN_NORMALIZED_DIST from the last accepted point.
+ * • First and last points are always preserved.
+ * • No averaging, reordering, or smoothing — pure discard.
  *
  * @param {object} stroke  A stroke object (mutated: `normalizedPoints` is added).
  */
 function normalizeStroke(stroke) {
-  const src = stroke.points;
-  if (!src || src.length === 0) {
-    stroke.normalizedPoints = [];
-    return;
-  }
+	const src = stroke.points;
+	if (!src || src.length === 0) {
+		stroke.normalizedPoints = [];
+		return;
+	}
 
-  const minD2 = MIN_NORMALIZED_DIST * MIN_NORMALIZED_DIST;
-  const out = [src[0]]; // always keep first point
+	const minD2 = MIN_NORMALIZED_DIST * MIN_NORMALIZED_DIST;
+	const out = [src[0]]; // always keep first point
 
-  for (let i = 1; i < src.length - 1; i++) {
-    const prev = out[out.length - 1];
-    const dx = src[i].x - prev.x;
-    const dy = src[i].y - prev.y;
-    if (dx * dx + dy * dy >= minD2) {
-      out.push(src[i]);
-    }
-  }
+	for (let i = 1; i < src.length - 1; i++) {
+		const prev = out[out.length - 1];
+		const dx = src[i].x - prev.x;
+		const dy = src[i].y - prev.y;
+		if (dx * dx + dy * dy >= minD2) {
+			out.push(src[i]);
+		}
+	}
 
-  // Always keep the final endpoint (preserves stroke terminus exactly)
-  if (src.length > 1) {
-    out.push(src[src.length - 1]);
-  }
+	// Always keep the final endpoint (preserves stroke terminus exactly)
+	if (src.length > 1) {
+		out.push(src[src.length - 1]);
+	}
 
-  stroke.normalizedPoints = out;
+	stroke.normalizedPoints = out;
 }
 
 
@@ -462,76 +468,76 @@ const RESAMPLE_SPACING = 0.25; // world units
 /**
  * Resample a normalised stroke by arc length, producing `stroke.samples`.
  *
- *   1. Compute cumulative arc-length table over normalizedPoints.
- *   2. Walk target distances d = 0, RESAMPLE_SPACING, 2*RESAMPLE_SPACING, …
- *   3. For each d, locate the spanning segment by binary search, then
- *      linearly interpolate x and y.
- *   4. Assign t = d / totalLength, clamped to [0, 1].
- *   5. Force first sample = exact first point with t=0,
- *         last sample  = exact last  point with t=1.
+ * 1. Compute cumulative arc-length table over normalizedPoints.
+ * 2. Walk target distances d = 0, RESAMPLE_SPACING, 2*RESAMPLE_SPACING, …
+ * 3. For each d, locate the spanning segment by binary search, then
+ * linearly interpolate x and y.
+ * 4. Assign t = d / totalLength, clamped to [0, 1].
+ * 5. Force first sample = exact first point with t=0,
+ * last sample  = exact last  point with t=1.
  *
  * Rules:
- *   • normalizedPoints is NEVER mutated.
- *   • No smoothing, averaging, or stroke-topology changes.
- *   • Output is independent of zoom / pan / scale.
+ * • normalizedPoints is NEVER mutated.
+ * • No smoothing, averaging, or stroke-topology changes.
+ * • Output is independent of zoom / pan / scale.
  *
  * @param {object} stroke  Mutated in-place: `stroke.samples` is set.
  */
 function resampleStroke(stroke) {
-  const pts = stroke.normalizedPoints;
-  if (!pts || pts.length < 2) {
-    // Degenerate: emit at most the two endpoints we have
-    stroke.samples = pts
-      ? pts.map((p, i) => ({ x: p.x, y: p.y, t: i === 0 ? 0 : 1 }))
-      : [];
-    return;
-  }
+	const pts = stroke.normalizedPoints;
+	if (!pts || pts.length < 2) {
+		// Degenerate: emit at most the two endpoints we have
+		stroke.samples = pts
+			? pts.map((p, i) => ({ x: p.x, y: p.y, t: i === 0 ? 0 : 1 }))
+			: [];
+		return;
+	}
 
-  // ── 1. Cumulative arc-length table ──
-  const arcLen = new Float64Array(pts.length);
-  for (let i = 1; i < pts.length; i++) {
-    const dx = pts[i].x - pts[i - 1].x;
-    const dy = pts[i].y - pts[i - 1].y;
-    arcLen[i] = arcLen[i - 1] + Math.sqrt(dx * dx + dy * dy);
-  }
-  const totalLen = arcLen[arcLen.length - 1];
+	// ── 1. Cumulative arc-length table ──
+	const arcLen = new Float64Array(pts.length);
+	for (let i = 1; i < pts.length; i++) {
+		const dx = pts[i].x - pts[i - 1].x;
+		const dy = pts[i].y - pts[i - 1].y;
+		arcLen[i] = arcLen[i - 1] + Math.sqrt(dx * dx + dy * dy);
+	}
+	const totalLen = arcLen[arcLen.length - 1];
 
-  // Ensure at least 2 samples even for very short strokes
-  const N = Math.max(1, Math.floor(totalLen / RESAMPLE_SPACING));
-  const samples = [];
+	// Ensure at least 2 samples even for very short strokes
+	const N = Math.max(1, Math.floor(totalLen / RESAMPLE_SPACING));
+	const samples = [];
 
-  // ── 2. Walk target distances, interpolate ──
-  let seg = 0; // current segment index (arcLen[seg] <= d <= arcLen[seg+1])
+	// ── 2. Walk target distances, interpolate ──
+	let seg = 0; // current segment index (arcLen[seg] <= d <= arcLen[seg+1])
 
-  for (let i = 0; i <= N; i++) {
-    const d = Math.min(i * RESAMPLE_SPACING, totalLen);
+	for (let i = 0; i <= N; i++) {
+		const d = Math.min(i * RESAMPLE_SPACING, totalLen);
 
-    // Advance segment pointer (linear scan is fine; resampling is dense)
-    while (seg < pts.length - 2 && arcLen[seg + 1] < d) seg++;
+		// Advance segment pointer (linear scan is fine; resampling is dense)
+		while (seg < pts.length - 2 && arcLen[seg + 1] < d) seg++;
 
-    const segStart = arcLen[seg];
-    const segEnd = arcLen[seg + 1];
-    const span = segEnd - segStart;
+		const segStart = arcLen[seg];
+		const segEnd = arcLen[seg + 1];
+		const span = segEnd - segStart;
 
-    let x, y;
-    if (span < 1e-12) {
-      // Zero-length segment (duplicate points) — use start point
-      x = pts[seg].x;
-      y = pts[seg].y;
-    } else {
-      const frac = (d - segStart) / span;
-      x = pts[seg].x + frac * (pts[seg + 1].x - pts[seg].x);
-      y = pts[seg].y + frac * (pts[seg + 1].y - pts[seg].y);
-    }
+		let x, y;
+		if (span < 1e-12) {
+			// Zero-length segment (duplicate points) — use start point
+			x = pts[seg].x;
+			y = pts[seg].y;
+		} else {
+			const frac = (d - segStart) / span;
+			x = pts[seg].x + frac * (pts[seg + 1].x - pts[seg].x);
+			y = pts[seg].y + frac * (pts[seg + 1].y - pts[seg].y);
+		}
 
-    samples.push({ x, y, t: totalLen > 0 ? d / totalLen : 0 });
-  }
+		samples.push({ x, y, t: totalLen > 0 ? d / totalLen : 0 });
+	}
 
-  // ── 3. Force exact endpoints ──
-  samples[0] = { x: pts[0].x, y: pts[0].y, t: 0 };
-  samples[samples.length - 1] = { x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, t: 1 };
+	// ── 3. Force exact endpoints ──
+	samples[0] = { x: pts[0].x, y: pts[0].y, t: 0 };
+	samples[samples.length - 1] = { x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, t: 1 };
 
-  stroke.samples = samples;
+	stroke.samples = samples;
 }
 
 
@@ -552,18 +558,18 @@ const MAX_DX_SIGN_CHANGES = 1;  // max x-direction reversals to still count as a
  * @returns {{ A: Float64Array, N: number, cols: number }}
  */
 function buildDesignMatrix(samples, degree) {
-  const N = samples.length;
-  const cols = degree + 1;
-  const A = new Float64Array(N * cols);
-  for (let i = 0; i < N; i++) {
-    let tp = 1;
-    const t = samples[i].t;
-    for (let j = 0; j < cols; j++) {
-      A[i * cols + j] = tp;
-      tp *= t;
-    }
-  }
-  return { A, N, cols };
+	const N = samples.length;
+	const cols = degree + 1;
+	const A = new Float64Array(N * cols);
+	for (let i = 0; i < N; i++) {
+		let tp = 1;
+		const t = samples[i].t;
+		for (let j = 0; j < cols; j++) {
+			A[i * cols + j] = tp;
+			tp *= t;
+		}
+	}
+	return { A, N, cols };
 }
 
 /**
@@ -573,50 +579,50 @@ function buildDesignMatrix(samples, degree) {
  * Returns an array of `cols` coefficients, or null if the matrix is singular.
  */
 function solveLeastSquares(A, N, cols, b) {
-  // Build AᵀA (cols×cols) and Aᵀb (cols)
-  const ATA = new Float64Array(cols * cols);
-  const ATb = new Float64Array(cols);
+	// Build AᵀA (cols×cols) and Aᵀb (cols)
+	const ATA = new Float64Array(cols * cols);
+	const ATb = new Float64Array(cols);
 
-  for (let j = 0; j < cols; j++) {
-    for (let k = 0; k < cols; k++) {
-      let s = 0;
-      for (let i = 0; i < N; i++) s += A[i * cols + j] * A[i * cols + k];
-      ATA[j * cols + k] = s;
-    }
-    let s = 0;
-    for (let i = 0; i < N; i++) s += A[i * cols + j] * b[i];
-    ATb[j] = s;
-  }
+	for (let j = 0; j < cols; j++) {
+		for (let k = 0; k < cols; k++) {
+			let s = 0;
+			for (let i = 0; i < N; i++) s += A[i * cols + j] * A[i * cols + k];
+			ATA[j * cols + k] = s;
+		}
+		let s = 0;
+		for (let i = 0; i < N; i++) s += A[i * cols + j] * b[i];
+		ATb[j] = s;
+	}
 
-  // Build augmented matrix [ATA | ATb]
-  const aug = Array.from({ length: cols }, (_, j) => {
-    const row = new Float64Array(cols + 1);
-    for (let k = 0; k < cols; k++) row[k] = ATA[j * cols + k];
-    row[cols] = ATb[j];
-    return row;
-  });
+	// Build augmented matrix [ATA | ATb]
+	const aug = Array.from({ length: cols }, (_, j) => {
+		const row = new Float64Array(cols + 1);
+		for (let k = 0; k < cols; k++) row[k] = ATA[j * cols + k];
+		row[cols] = ATb[j];
+		return row;
+	});
 
-  // Gaussian elimination with partial pivoting → reduced row echelon form
-  for (let col = 0; col < cols; col++) {
-    // Find the row with the largest absolute value in this column
-    let maxVal = Math.abs(aug[col][col]), maxRow = col;
-    for (let r = col + 1; r < cols; r++) {
-      if (Math.abs(aug[r][col]) > maxVal) { maxVal = Math.abs(aug[r][col]); maxRow = r; }
-    }
-    if (maxRow !== col) [aug[col], aug[maxRow]] = [aug[maxRow], aug[col]];
-    if (Math.abs(aug[col][col]) < 1e-12) return null; // singular / under-determined
+	// Gaussian elimination with partial pivoting → reduced row echelon form
+	for (let col = 0; col < cols; col++) {
+		// Find the row with the largest absolute value in this column
+		let maxVal = Math.abs(aug[col][col]), maxRow = col;
+		for (let r = col + 1; r < cols; r++) {
+			if (Math.abs(aug[r][col]) > maxVal) { maxVal = Math.abs(aug[r][col]); maxRow = r; }
+		}
+		if (maxRow !== col) [aug[col], aug[maxRow]] = [aug[maxRow], aug[col]];
+		if (Math.abs(aug[col][col]) < 1e-12) return null; // singular / under-determined
 
-    // Normalise pivot row, then eliminate above and below
-    const piv = aug[col][col];
-    for (let k = col; k <= cols; k++) aug[col][k] /= piv;
-    for (let r = 0; r < cols; r++) {
-      if (r === col) continue;
-      const f = aug[r][col];
-      for (let k = col; k <= cols; k++) aug[r][k] -= f * aug[col][k];
-    }
-  }
+		// Normalise pivot row, then eliminate above and below
+		const piv = aug[col][col];
+		for (let k = col; k <= cols; k++) aug[col][k] /= piv;
+		for (let r = 0; r < cols; r++) {
+			if (r === col) continue;
+			const f = aug[r][col];
+			for (let k = col; k <= cols; k++) aug[r][k] -= f * aug[col][k];
+		}
+	}
 
-  return Array.from({ length: cols }, (_, j) => aug[j][cols]);
+	return Array.from({ length: cols }, (_, j) => aug[j][cols]);
 }
 
 /**
@@ -624,128 +630,75 @@ function solveLeastSquares(A, N, cols, b) {
  * using ordinary least squares.
  *
  * Stores:
- *   stroke.parametricFit = { degree: 3, ax: [a0…a3], ay: [b0…b3] }
+ * stroke.parametricFit = { degree: 3, ax: [a0…a3], ay: [b0…b3] }
  *
  * Rules:
- *   • samples is NEVER mutated.
- *   • No smoothing, sorting, or external libraries.
- *   • Returns zero coefficients for degenerate strokes.
+ * • samples is NEVER mutated.
+ * • No smoothing, sorting, or external libraries.
+ * • Returns zero coefficients for degenerate strokes.
  */
 function fitParametricPolynomial(stroke) {
-  if (stroke.curveType !== "parametric") return;
+	const samples = stroke.samples;
+	const cols = POLY_DEGREE + 1;
 
-  const samples = stroke.samples;
-  const cols = POLY_DEGREE + 1;
+	const zero = () => new Array(cols).fill(0);
 
-  const zero = () => new Array(cols).fill(0);
+	if (!samples || samples.length < cols) {
+		stroke.parametricFit = { degree: POLY_DEGREE, ax: zero(), ay: zero() };
+		return;
+	}
 
-  if (!samples || samples.length < cols) {
-    stroke.parametricFit = { degree: POLY_DEGREE, ax: zero(), ay: zero() };
-    return;
-  }
+	const { A, N } = buildDesignMatrix(samples, POLY_DEGREE);
+	const xVals = samples.map(s => s.x);
+	const yVals = samples.map(s => s.y);
 
-  const { A, N } = buildDesignMatrix(samples, POLY_DEGREE);
-  const xVals = samples.map(s => s.x);
-  const yVals = samples.map(s => s.y);
+	const ax = solveLeastSquares(A, N, cols, xVals) ?? zero();
+	const ay = solveLeastSquares(A, N, cols, yVals) ?? zero();
 
-  const ax = solveLeastSquares(A, N, cols, xVals) ?? zero();
-  const ay = solveLeastSquares(A, N, cols, yVals) ?? zero();
-
-  stroke.parametricFit = { degree: POLY_DEGREE, ax, ay };
+	stroke.parametricFit = { degree: POLY_DEGREE, ax, ay };
 }
 
 
 // ─── Step 3.3: Curve Classification ───────────────────────────────────────────
 
 function classifyCurve(stroke) {
-  const samples = stroke.samples;
-  if (!samples || samples.length < 2) {
-    stroke.curveType = null;
-    return;
-  }
+	const samples = stroke.samples;
+	if (!samples || samples.length < 3) {
+		stroke.curveType = "parametric";
+		return;
+	}
 
-  // ── 1. CLOSED LOOP CHECK (must come first) ────────────────────────────────
-  //    Requires enough points so that a short vertical flick isn't a "loop".
-  if (samples.length >= MIN_POINTS_LOOP) {
-    const first = samples[0];
-    const last = samples[samples.length - 1];
-    const dist = Math.hypot(last.x - first.x, last.y - first.y);
-    if (dist <= CLOSED_LOOP_DIST) {
-      stroke.curveType = "closed";
-      return;  // STOP — do not fall through to function/parametric
-    }
-  }
+	// --- closed curve detection ---
+	const p0 = samples[0];
+	const pN = samples[samples.length - 1];
+	const dx0 = pN.x - p0.x;
+	const dy0 = pN.y - p0.y;
+	const endDist = Math.hypot(dx0, dy0);
 
-  // ── 2. FUNCTION CHECK (vertical-line test) ────────────────────────────────
-  //    Count how many times the x-direction reverses between consecutive
-  //    samples. A true y=f(x) has dx always the same sign (monotone in x).
-  let lastSign = 0;
-  let signChanges = 0;
+	if (endDist < CLOSED_LOOP_DIST) {
+		stroke.curveType = "closed";
+		return;
+	}
 
-  for (let i = 1; i < samples.length; i++) {
-    const dx = samples[i].x - samples[i - 1].x;
-    const sign = Math.sign(dx);
-    if (sign !== 0 && lastSign !== 0 && sign !== lastSign) {
-      signChanges++;
-      if (signChanges > MAX_DX_SIGN_CHANGES) break; // early exit
-    }
-    if (sign !== 0) lastSign = sign;
-  }
+	// --- function-like detection (vertical line heuristic) ---
+	let lastSign = 0;
+	let signChanges = 0;
 
-  if (signChanges <= MAX_DX_SIGN_CHANGES) {
-    stroke.curveType = "function";
-    return;
-  }
+	for (let i = 1; i < samples.length; i++) {
+		const dx = samples[i].x - samples[i - 1].x;
+		const sign = Math.sign(dx);
+		if (sign !== 0 && lastSign !== 0 && sign !== lastSign) {
+			signChanges++;
+			if (signChanges > MAX_DX_SIGN_CHANGES) break;
+		}
+		if (sign !== 0) lastSign = sign;
+	}
 
-  // ── 3. PARAMETRIC FALLBACK ────────────────────────────────────────────────
-  stroke.curveType = "parametric";
-}
-
-// ─── Step 3.4.1: Explicit Function Fitting ────────────────────────────────────
-
-function fitExplicitFunction(stroke) {
-  if (stroke.curveType !== "function") return;
-
-  const samples = stroke.samples;
-  const cols = POLY_DEGREE + 1;
-  const N = samples.length;
-
-  if (!samples || N < cols) {
-    stroke.explicitFit = null;
-    return;
-  }
-
-  const eps = 1e-6;
-  let minX = Infinity, maxX = -Infinity;
-  for (const p of samples) {
-    minX = Math.min(minX, p.x);
-    maxX = Math.max(maxX, p.x);
-  }
-  if (maxX - minX < eps) {
-    // vertical line
-    stroke.explicitFit = { vertical: true, x: (minX + maxX) / 2 };
-    return;
-  }
-
-  // Build design matrix using x instead of t
-  const A = new Float64Array(N * cols);
-  for (let i = 0; i < N; i++) {
-    let xp = 1;
-    const x = samples[i].x;
-    for (let j = 0; j < cols; j++) {
-      A[i * cols + j] = xp;
-      xp *= x;
-    }
-  }
-
-  const yVals = samples.map(p => p.y);
-  const coeffs = solveLeastSquares(A, N, cols, yVals);
-
-  if (coeffs) {
-    stroke.explicitFit = { degree: POLY_DEGREE, coeffs };
-  } else {
-    stroke.explicitFit = null;
-  }
+	if (signChanges <= MAX_DX_SIGN_CHANGES) {
+		stroke.curveType = "function";
+	} else {
+		stroke.curveType = "parametric";
+	}
 }
 
 // ─── Step 3.2: Equation Strings & Left-Pane Display ─────────────────────────────
@@ -763,141 +716,64 @@ const COEFF_DECIMALS = 3;     // decimal places in displayed coefficients
 const SUPERSCRIPTS = ['', '', '\u00b2', '\u00b3', '\u2074', '\u2075'];
 
 function formatPolynomial(varName, coeffs) {
-  const terms = [];
+	const terms = [];
 
-  for (let i = 0; i < coeffs.length; i++) {
-    const c = coeffs[i];
-    if (Math.abs(c) < COEFF_EPSILON) continue;
+	for (let i = 0; i < coeffs.length; i++) {
+		const c = coeffs[i];
+		if (Math.abs(c) < COEFF_EPSILON) continue;
 
-    const absC = Math.abs(c);
-    const sign = c < 0 ? '-' : '+';
-    const numStr = parseFloat(absC.toFixed(COEFF_DECIMALS)).toString();
+		const absC = Math.abs(c);
+		const sign = c < 0 ? '-' : '+';
+		const numStr = parseFloat(absC.toFixed(COEFF_DECIMALS)).toString();
 
-    let term;
-    if (i === 0) {
-      term = numStr;                                      // constant
-    } else if (i === 1) {
-      term = numStr + '\u00b7t';                           // linear
-    } else {
-      term = numStr + '\u00b7t' + (SUPERSCRIPTS[i] || ('^' + i));  // quadratic+
-    }
-    terms.push({ sign, term, isFirst: terms.length === 0 });
-  }
+		let term;
+		if (i === 0) {
+			term = numStr;                                      // constant
+		} else if (i === 1) {
+			term = numStr + '\u00b7t';                           // linear
+		} else {
+			term = numStr + '\u00b7t' + (SUPERSCRIPTS[i] || ('^' + i));  // quadratic+
+		}
+		terms.push({ sign, term, isFirst: terms.length === 0 });
+	}
 
-  if (terms.length === 0) return varName + ' = 0';
+	if (terms.length === 0) return varName + ' = 0';
 
-  let out = varName + ' = ';
-  terms.forEach(({ sign, term, isFirst }) => {
-    if (isFirst) {
-      out += (sign === '-' ? '-' : '') + term;
-    } else {
-      out += ' ' + sign + ' ' + term;
-    }
-  });
-  return out;
+	let out = varName + ' = ';
+	terms.forEach(({ sign, term, isFirst }) => {
+		if (isFirst) {
+			out += (sign === '-' ? '-' : '') + term;
+		} else {
+			out += ' ' + sign + ' ' + term;
+		}
+	});
+	return out;
 }
-
-function formatExplicitPolynomial(varName, coeffs) {
-  const terms = [];
-
-  for (let i = 0; i < coeffs.length; i++) {
-    const c = coeffs[i];
-    if (Math.abs(c) < COEFF_EPSILON) continue;
-
-    const absC = Math.abs(c);
-    const sign = c < 0 ? '-' : '+';
-    const numStr = parseFloat(absC.toFixed(COEFF_DECIMALS)).toString();
-
-    let term;
-    if (i === 0) {
-      term = numStr;                                      // constant
-    } else if (i === 1) {
-      term = numStr + '\u00b7x';                           // linear
-    } else {
-      term = numStr + '\u00b7x' + (SUPERSCRIPTS[i] || ('^' + i));  // quadratic+
-    }
-    terms.push({ sign, term, isFirst: terms.length === 0 });
-  }
-
-  if (terms.length === 0) return varName + ' = 0';
-
-  let out = varName + ' = ';
-  terms.forEach(({ sign, term, isFirst }) => {
-    if (isFirst) {
-      out += (sign === '-' ? '-' : '') + term;
-    } else {
-      out += ' ' + sign + ' ' + term;
-    }
-  });
-  return out;
-}
-
-function isDegenerateExplicit(explicitFit) {
-  if (!explicitFit) return true;
-  if (explicitFit.vertical) return false;
-  if (!explicitFit.coeffs) return true;
-  return explicitFit.coeffs.every(c => Math.abs(c) < 1e-6);
-}
-
-// ─── Step 3.4: Curve Routing & Equation Display ───────────────────────────────
 
 /**
- * Returns equation display info based on the stroke's curveType.
- * Returns null for noise/tiny strokes to prevent empty cards.
+ * Generate human-readable equation strings from stroke.parametricFit.
+ * Stores them in stroke.equationStrings = { x, y }.
  */
-function getEquationDisplay(stroke) {
-  if (!stroke.curveType) return null;
+function generateEquationStrings(stroke) {
+	const fit = stroke.parametricFit;
+	if (!fit) {
+		stroke.equationStrings = { x: 'x(t) = ?', y: 'y(t) = ?' };
+		return;
+	}
 
-  if (stroke.curveType === "closed") {
-    return {
-      type: "closed",
-      lines: [
-        "Closed loop detected",
-        "Equation coming soon…"
-      ]
-    };
-  }
+	// Check if stroke is effectively empty (zero-length / single tap)
+	const allZero = fit.ax.every(a => Math.abs(a) < 1e-6) &&
+		fit.ay.every(b => Math.abs(b) < 1e-6);
+	if (allZero) {
+		stroke.equationStrings = null; // mark invalid
+		return;
+	}
 
-  if (stroke.curveType === "function") {
-    if (!stroke.explicitFit || isDegenerateExplicit(stroke.explicitFit)) return null;
-
-    if (stroke.explicitFit.vertical) {
-      return {
-        type: "explicit",
-        lines: [
-          `x = ${stroke.explicitFit.x.toFixed(3)}`
-        ]
-      };
-    }
-
-    return {
-      type: "explicit",
-      lines: [
-        formatExplicitPolynomial("y", stroke.explicitFit.coeffs)
-      ]
-    };
-  }
-
-  if (stroke.curveType === "parametric") {
-    const fit = stroke.parametricFit;
-    if (!fit) return null;
-
-    // Filter out tiny zero-length strokes
-    const allZero = fit.ax.every(a => Math.abs(a) < 1e-6) &&
-      fit.ay.every(b => Math.abs(b) < 1e-6);
-    if (allZero) return null;
-
-    const ay = fit.ay.map(c => -c);
-    return {
-      type: "parametric",
-      lines: [
-        formatPolynomial('x(t)', fit.ax),
-        formatPolynomial('y(t)', ay)
-      ]
-    };
-  }
-
-  return null;
+	const ay = fit.ay.map(c => -c);
+	stroke.equationStrings = {
+		x: formatPolynomial('x(t)', fit.ax),
+		y: formatPolynomial('y(t)', ay),
+	};
 }
 
 /**
@@ -906,73 +782,76 @@ function getEquationDisplay(stroke) {
  * Shows the placeholder illustration when no valid strokes exist.
  */
 function renderEquationPanel() {
-  const existing = equationList.querySelectorAll('.eq-card');
-  existing.forEach(el => el.remove());
+	// Keep the placeholder element, remove only stroke cards
+	const existing = equationList.querySelectorAll('.eq-card');
+	existing.forEach(el => el.remove());
 
-  const placeholder = document.getElementById('equation-placeholder');
-  let validCount = 0;
+	const placeholder = document.getElementById('equation-placeholder');
+	let validCount = 0;
 
-  strokes.forEach((stroke, idx) => {
-    const eqInfo = getEquationDisplay(stroke);
-    if (!eqInfo) return;
+	strokes.forEach((stroke, idx) => {
+		if (!stroke.equationStrings) return;
 
-    validCount++;
+		validCount++;
 
-    const card = document.createElement('div');
-    card.className = 'eq-card';
-    card.setAttribute('data-stroke-index', idx);
+		const card = document.createElement('div');
+		card.className = 'eq-card';
+		card.setAttribute('data-stroke-index', idx);
 
-    // Colour swatch strip on the left
-    const swatch = document.createElement('div');
-    swatch.className = 'eq-swatch';
-    swatch.style.background = stroke.color || '#7c3aed';
-    card.appendChild(swatch);
+		// Colour swatch strip on the left
+		const swatch = document.createElement('div');
+		swatch.className = 'eq-swatch';
+		swatch.style.background = stroke.color || '#7c3aed';
+		card.appendChild(swatch);
 
-    // Text block
-    const body = document.createElement('div');
-    body.className = 'eq-body';
+		// Text block
+		const body = document.createElement('div');
+		body.className = 'eq-body';
 
-    eqInfo.lines.forEach(text => {
-      const line = document.createElement('div');
-      line.className = 'eq-line';
-      line.textContent = text;
-      body.appendChild(line);
-    });
+		const xLine = document.createElement('div');
+		xLine.className = 'eq-line';
+		xLine.textContent = stroke.equationStrings.x;
+		body.appendChild(xLine);
 
-    card.appendChild(body);
-    equationList.appendChild(card);
-  });
+		const yLine = document.createElement('div');
+		yLine.className = 'eq-line';
+		yLine.textContent = stroke.equationStrings.y;
+		body.appendChild(yLine);
 
-  if (placeholder) {
-    placeholder.style.display = validCount === 0 ? '' : 'none';
-  }
+		card.appendChild(body);
+		equationList.appendChild(card);
+	});
+
+	if (placeholder) {
+		placeholder.style.display = validCount === 0 ? '' : 'none';
+	}
 }
 
 function updateHint() {
-  // Once the user has interacted with the canvas, hide the hint permanently.
-  if (hasInteracted) {
-    canvasHint.classList.add('hidden');
-    return;
-  }
-  if (strokes.length > 0) {
-    canvasHint.classList.add('hidden');
-  } else {
-    canvasHint.classList.remove('hidden');
-  }
+	// Once the user has interacted with the canvas, hide the hint permanently.
+	if (hasInteracted) {
+		canvasHint.classList.add('hidden');
+		return;
+	}
+	if (strokes.length > 0) {
+		canvasHint.classList.add('hidden');
+	} else {
+		canvasHint.classList.remove('hidden');
+	}
 }
 
 /** Dismiss the instructional hint text on the first canvas interaction. */
 function markInteracted() {
-  if (hasInteracted) return;
-  hasInteracted = true;
-  canvasHint.classList.add('hidden');
+	if (hasInteracted) return;
+	hasInteracted = true;
+	canvasHint.classList.add('hidden');
 }
 
 function updateZoomDisplay() {
-  // Display as px/unit at the initial scale being "100%" equivalent
-  const initScale = Math.min(cssW(), cssH()) / 20;
-  const pct = initScale > 0 ? Math.round((scale / initScale) * 100) : Math.round(scale * 100);
-  zoomDisplay.textContent = `${pct}%`;
+	// Display as px/unit at the initial scale being "100%" equivalent
+	const initScale = Math.min(cssW(), cssH()) / 20;
+	const pct = initScale > 0 ? Math.round((scale / initScale) * 100) : Math.round(scale * 100);
+	zoomDisplay.textContent = `${pct}%`;
 }
 
 // ─── Zoom ────────────────────────────────────────────────────────────────────
@@ -990,23 +869,23 @@ const ZOOM_STEP = 1.5; // 5% per button press (smoother than 15%)
  * @param {number} pivotSY - pivot Y in screen px
  */
 function applyZoom(factor, pivotSX, pivotSY) {
-  const newScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale * factor));
-  if (newScale === scale) return;
+	const newScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale * factor));
+	if (newScale === scale) return;
 
-  // Zooming is a canvas interaction — dismiss hint
-  markInteracted();
+	// Zooming is a canvas interaction — dismiss hint
+	markInteracted();
 
-  // Adjust offset so the world point under the pivot stays fixed
-  const worldPivot = screenToWorld(pivotSX, pivotSY);
+	// Adjust offset so the world point under the pivot stays fixed
+	const worldPivot = screenToWorld(pivotSX, pivotSY);
 
-  scale = newScale;
+	scale = newScale;
 
-  // new offset: pivot_screen = worldPivot * newScale + offset
-  xOffset = pivotSX - worldPivot.x * scale;
-  yOffset = pivotSY - worldPivot.y * scale;
+	// new offset: pivot_screen = worldPivot * newScale + offset
+	xOffset = pivotSX - worldPivot.x * scale;
+	yOffset = pivotSY - worldPivot.y * scale;
 
-  updateZoomDisplay();
-  redraw();
+	updateZoomDisplay();
+	redraw();
 }
 
 // ─── Erase Helpers ────────────────────────────────────────────────────────────
@@ -1015,13 +894,13 @@ function applyZoom(factor, pivotSX, pivotSY) {
  * Return the screen-space distance from point (sx, sy) to a stroke's closest point.
  */
 function strokeScreenDistance(stroke, sx, sy) {
-  let minD2 = Infinity;
-  for (const pt of stroke.points) {
-    const { x: px, y: py } = worldToScreen(pt.x, pt.y);
-    const d2 = (px - sx) ** 2 + (py - sy) ** 2;
-    if (d2 < minD2) minD2 = d2;
-  }
-  return Math.sqrt(minD2);
+	let minD2 = Infinity;
+	for (const pt of stroke.points) {
+		const { x: px, y: py } = worldToScreen(pt.x, pt.y);
+		const d2 = (px - sx) ** 2 + (py - sy) ** 2;
+		if (d2 < minD2) minD2 = d2;
+	}
+	return Math.sqrt(minD2);
 }
 
 const ERASE_RADIUS_FULL = 20; // px screen — full-stroke proximity threshold
@@ -1031,22 +910,25 @@ const ERASE_RADIUS_PARTIAL = 40; // px screen — partial brush radius
  * Full-stroke erase: find and remove the nearest stroke within threshold.
  */
 function eraseFullAt(sx, sy) {
-  let closest = -1;
-  let closestDist = Infinity;
-  for (let i = 0; i < strokes.length; i++) {
-    const d = strokeScreenDistance(strokes[i], sx, sy);
-    if (d < ERASE_RADIUS_FULL && d < closestDist) {
-      closestDist = d;
-      closest = i;
-    }
-  }
-  if (closest !== -1) {
-    strokes.splice(closest, 1);
-    updateStrokeCount();
-    updateHint();
-    renderEquationPanel();
-    redraw();
-  }
+	let closest = -1;
+	let closestDist = Infinity;
+	for (let i = 0; i < strokes.length; i++) {
+		const d = strokeScreenDistance(strokes[i], sx, sy);
+		if (d < ERASE_RADIUS_FULL && d < closestDist) {
+			closestDist = d;
+			closest = i;
+		}
+	}
+	if (closest !== -1) {
+		strokes.splice(closest, 1);
+		strokes.forEach(stroke => {
+			generateEquationStrings(stroke); // recalc x(t)/y(t)
+		});
+		updateStrokeCount();
+		updateHint();
+		renderEquationPanel();
+		redraw();
+	}
 }
 
 /**
@@ -1058,274 +940,268 @@ function eraseFullAt(sx, sy) {
  * original curve shape on both sides of the gap.
  */
 function erasePartialAt(sx, sy) {
-  const worldRadius = ERASE_RADIUS_PARTIAL / scale;
-  const wp = screenToWorld(sx, sy);
-  const r2 = worldRadius * worldRadius;
+	const worldRadius = ERASE_RADIUS_PARTIAL / scale;
+	const wp = screenToWorld(sx, sy);
+	const r2 = worldRadius * worldRadius;
 
-  let changed = false;
-  const newStrokes = [];
+	let changed = false;
+	const newStrokes = [];
 
-  for (const stroke of strokes) {
-    // Mark each point: true = keep, false = erased
-    const keep = stroke.points.map(pt => {
-      const dx = pt.x - wp.x;
-      const dy = pt.y - wp.y;
-      return dx * dx + dy * dy > r2;
-    });
+	for (const stroke of strokes) {
+		// Mark each point: true = keep, false = erased
+		const keep = stroke.points.map(pt => {
+			const dx = pt.x - wp.x;
+			const dy = pt.y - wp.y;
+			return dx * dx + dy * dy > r2;
+		});
 
-    const anyErased = keep.some(k => !k);
-    if (!anyErased) {
-      // Nothing erased in this stroke — keep as-is
-      newStrokes.push(stroke);
-      continue;
-    }
+		const anyErased = keep.some(k => !k);
+		if (!anyErased) {
+			// Nothing erased in this stroke — keep as-is
+			newStrokes.push(stroke);
+			continue;
+		}
 
-    changed = true;
+		changed = true;
 
-    // Split into contiguous groups of kept points
-    let segment = [];
-    for (let i = 0; i < stroke.points.length; i++) {
-      if (keep[i]) {
-        segment.push(stroke.points[i]);
-      } else {
-        if (segment.length >= 1) {
-          newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
-        }
-        segment = [];
-      }
-    }
-    // Flush last segment
-    if (segment.length >= 1) {
-      newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
-    }
-  }
+		// Split into contiguous groups of kept points
+		let segment = [];
+		for (let i = 0; i < stroke.points.length; i++) {
+			if (keep[i]) {
+				segment.push(stroke.points[i]);
+			} else {
+				if (segment.length >= 1) {
+					newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
+				}
+				segment = [];
+			}
+		}
+		// Flush last segment
+		if (segment.length >= 1) {
+			newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
+		}
+	}
 
-  if (changed) {
-    strokes = newStrokes;
-    strokes.forEach(stroke => {
-      // Re-run the full geometry pipeline securely
-      normalizeStroke(stroke);
-      resampleStroke(stroke);
-      classifyCurve(stroke);                   // Step 3.3: curve classification
-      if (stroke.curveType === 'parametric') {
-        fitParametricPolynomial(stroke);       // Step 3.1: cubic parametric fit
-      } else if (stroke.curveType === 'function') {
-        fitExplicitFunction(stroke);             // Step 3.4.1: fit y = f(x)
-      }
-    });
-    updateStrokeCount();
-    updateHint();
-    renderEquationPanel();
-    redraw();
-  }
+	if (changed) {
+		strokes = newStrokes;
+		strokes.forEach(stroke => {
+			// Re-run the full geometry pipeline for potentially new segments
+			normalizeStroke(stroke);
+			resampleStroke(stroke);
+			fitParametricPolynomial(stroke);
+			classifyCurve(stroke);                   // Step 3.3: curve classification
+			generateEquationStrings(stroke);
+		});
+		updateStrokeCount();
+		updateHint();
+		renderEquationPanel();
+		redraw();
+	}
 }
 
 /** Dispatch to the correct erase handler based on current eraseMode */
 function eraseAt(sx, sy) {
-  if (eraseMode === 'partial') {
-    erasePartialAt(sx, sy);
-  } else {
-    eraseFullAt(sx, sy);
-  }
+	if (eraseMode === 'partial') {
+		erasePartialAt(sx, sy);
+	} else {
+		eraseFullAt(sx, sy);
+	}
 }
 
 
 // ─── Mode Switching ───────────────────────────────────────────────────────────
 
 function setEraseMode(em) {
-  eraseMode = em;
-  eraseFullBtn.classList.toggle('active', em === 'full');
-  erasePartialBtn.classList.toggle('active', em === 'partial');
-  eraseFullBtn.setAttribute('aria-pressed', String(em === 'full'));
-  erasePartialBtn.setAttribute('aria-pressed', String(em === 'partial'));
+	eraseMode = em;
+	eraseFullBtn.classList.toggle('active', em === 'full');
+	erasePartialBtn.classList.toggle('active', em === 'partial');
+	eraseFullBtn.setAttribute('aria-pressed', String(em === 'full'));
+	erasePartialBtn.setAttribute('aria-pressed', String(em === 'partial'));
 
-  // Swap cursor class for partial brush
-  canvas.classList.remove('mode-erase', 'mode-erase-partial');
-  canvas.classList.add(em === 'partial' ? 'mode-erase-partial' : 'mode-erase');
+	// Swap cursor class for partial brush
+	canvas.classList.remove('mode-erase', 'mode-erase-partial');
+	canvas.classList.add(em === 'partial' ? 'mode-erase-partial' : 'mode-erase');
 }
 
 function setMode(newMode) {
-  mode = newMode;
+	mode = newMode;
 
-  // Update button active states
-  modeDrawBtn.classList.toggle('active', mode === 'draw');
-  modeEraseBtn.classList.toggle('active', mode === 'erase');
-  modePanBtn.classList.toggle('active', mode === 'pan');
+	// Update button active states
+	modeDrawBtn.classList.toggle('active', mode === 'draw');
+	modeEraseBtn.classList.toggle('active', mode === 'erase');
+	modePanBtn.classList.toggle('active', mode === 'pan');
 
-  modeDrawBtn.setAttribute('aria-pressed', String(mode === 'draw'));
-  modeEraseBtn.setAttribute('aria-pressed', String(mode === 'erase'));
-  modePanBtn.setAttribute('aria-pressed', String(mode === 'pan'));
+	modeDrawBtn.setAttribute('aria-pressed', String(mode === 'draw'));
+	modeEraseBtn.setAttribute('aria-pressed', String(mode === 'erase'));
+	modePanBtn.setAttribute('aria-pressed', String(mode === 'pan'));
 
-  // Show erase sub-mode only in erase mode
-  eraseSubmodeEl.classList.toggle('hidden', mode !== 'erase');
+	// Show erase sub-mode only in erase mode
+	eraseSubmodeEl.classList.toggle('hidden', mode !== 'erase');
 
-  // Canvas cursor class
-  canvas.classList.remove('mode-draw', 'mode-erase', 'mode-erase-partial', 'mode-pan');
-  if (mode === 'erase') {
-    canvas.classList.add(eraseMode === 'partial' ? 'mode-erase-partial' : 'mode-erase');
-  } else {
-    canvas.classList.add(`mode-${mode}`);
-  }
+	// Canvas cursor class
+	canvas.classList.remove('mode-draw', 'mode-erase', 'mode-erase-partial', 'mode-pan');
+	if (mode === 'erase') {
+		canvas.classList.add(eraseMode === 'partial' ? 'mode-erase-partial' : 'mode-erase');
+	} else {
+		canvas.classList.add(`mode-${mode}`);
+	}
 
-  // Update hint
-  const hints = {
-    draw: 'Click and drag to draw',
-    erase: eraseMode === 'partial' ? 'Drag to brush-erase points' : 'Click a stroke to erase it',
-    pan: 'Drag to pan  ·  Scroll to zoom',
-  };
-  canvasHint.textContent = hints[mode];
-  if (strokes.length > 0) canvasHint.classList.add('hidden');
+	// Update hint
+	const hints = {
+		draw: 'Click and drag to draw',
+		erase: eraseMode === 'partial' ? 'Drag to brush-erase points' : 'Click a stroke to erase it',
+		pan: 'Drag to pan  ·  Scroll to zoom',
+	};
+	canvasHint.textContent = hints[mode];
+	if (strokes.length > 0) canvasHint.classList.add('hidden');
 }
 
 // ─── Pointer Events ───────────────────────────────────────────────────────────
 
 canvas.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  canvas.setPointerCapture(e.pointerId);
-  activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+	e.preventDefault();
+	canvas.setPointerCapture(e.pointerId);
+	activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-  // Any pointer contact counts as a canvas interaction
-  markInteracted();
+	// Any pointer contact counts as a canvas interaction
+	markInteracted();
 
-  const sp = getScreenPoint(e);
+	const sp = getScreenPoint(e);
 
-  if (mode === 'draw') {
-    isDrawing = true;
-    const wp = screenToWorld(sp.x, sp.y);
-    currentStroke = { color: activeColor, width: brushWidth, points: [wp] };
-    redraw();
-  } else if (mode === 'erase') {
-    eraseAt(sp.x, sp.y);
-  } else if (mode === 'pan') {
-    if (activePointers.size === 1) {
-      panStart = sp;
-      panOffsetStart = { x: xOffset, y: yOffset };
-      canvas.classList.add('panning');
-    }
-  }
+	if (mode === 'draw') {
+		isDrawing = true;
+		const wp = screenToWorld(sp.x, sp.y);
+		currentStroke = { color: activeColor, width: brushWidth, points: [wp] };
+		redraw();
+	} else if (mode === 'erase') {
+		eraseAt(sp.x, sp.y);
+	} else if (mode === 'pan') {
+		if (activePointers.size === 1) {
+			panStart = sp;
+			panOffsetStart = { x: xOffset, y: yOffset };
+			canvas.classList.add('panning');
+		}
+	}
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  // Always update pointer registry
-  if (activePointers.has(e.pointerId)) {
-    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  }
+	// Always update pointer registry
+	if (activePointers.has(e.pointerId)) {
+		activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+	}
 
-  const sp = getScreenPoint(e);
-  const wp = screenToWorld(sp.x, sp.y);
+	const sp = getScreenPoint(e);
+	const wp = screenToWorld(sp.x, sp.y);
 
-  // Coords display (in world space, Y inverted for math convention)
-  coordsDisplay.textContent = `x: ${wp.x.toFixed(1)}  y: ${(-wp.y).toFixed(1)}`;
+	// Coords display (in world space, Y inverted for math convention)
+	coordsDisplay.textContent = `x: ${wp.x.toFixed(1)}  y: ${(-wp.y).toFixed(1)}`;
 
-  // Pinch-to-zoom (two active pointers)
-  if (activePointers.size === 2) {
-    e.preventDefault();
-    const [a, b] = [...activePointers.values()];
-    const dist = Math.hypot(a.x - b.x, a.y - b.y);
-    if (lastPinchDist > 0) {
-      const factor = dist / lastPinchDist;
-      const midX = (a.x + b.x) / 2 - canvas.getBoundingClientRect().left;
-      const midY = (a.y + b.y) / 2 - canvas.getBoundingClientRect().top;
-      applyZoom(factor, midX, midY);
-    }
-    lastPinchDist = dist;
-    return;
-  }
-  lastPinchDist = 0;
+	// Pinch-to-zoom (two active pointers)
+	if (activePointers.size === 2) {
+		e.preventDefault();
+		const [a, b] = [...activePointers.values()];
+		const dist = Math.hypot(a.x - b.x, a.y - b.y);
+		if (lastPinchDist > 0) {
+			const factor = dist / lastPinchDist;
+			const midX = (a.x + b.x) / 2 - canvas.getBoundingClientRect().left;
+			const midY = (a.y + b.y) / 2 - canvas.getBoundingClientRect().top;
+			applyZoom(factor, midX, midY);
+		}
+		lastPinchDist = dist;
+		return;
+	}
+	lastPinchDist = 0;
 
-  if (mode === 'draw' && isDrawing && currentStroke) {
-    e.preventDefault();
-    const last = currentStroke.points[currentStroke.points.length - 1];
-    const dx = wp.x - last.x;
-    const dy = wp.y - last.y;
-    // Threshold in world space: ~1.5px at current scale
-    if (dx * dx + dy * dy < (1.5 / scale) ** 2) return;
-    currentStroke.points.push(wp);
-    redraw();
-  } else if (mode === 'erase' && activePointers.has(e.pointerId)) {
-    e.preventDefault();
-    eraseAt(sp.x, sp.y);
-  } else if (mode === 'pan' && panStart && activePointers.size === 1) {
-    e.preventDefault();
-    xOffset = panOffsetStart.x + (sp.x - panStart.x);
-    yOffset = panOffsetStart.y + (sp.y - panStart.y);
-    redraw();
-  }
+	if (mode === 'draw' && isDrawing && currentStroke) {
+		e.preventDefault();
+		const last = currentStroke.points[currentStroke.points.length - 1];
+		const dx = wp.x - last.x;
+		const dy = wp.y - last.y;
+		// Threshold in world space: ~1.5px at current scale
+		if (dx * dx + dy * dy < (1.5 / scale) ** 2) return;
+		currentStroke.points.push(wp);
+		redraw();
+	} else if (mode === 'erase' && activePointers.has(e.pointerId)) {
+		e.preventDefault();
+		eraseAt(sp.x, sp.y);
+	} else if (mode === 'pan' && panStart && activePointers.size === 1) {
+		e.preventDefault();
+		xOffset = panOffsetStart.x + (sp.x - panStart.x);
+		yOffset = panOffsetStart.y + (sp.y - panStart.y);
+		redraw();
+	}
 });
 
 canvas.addEventListener('pointerup', (e) => {
-  activePointers.delete(e.pointerId);
-  lastPinchDist = 0;
+	activePointers.delete(e.pointerId);
+	lastPinchDist = 0;
 
-  if (mode === 'draw' && isDrawing) {
-    isDrawing = false;
-    if (currentStroke && currentStroke.points.length >= 1) {
-      normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
-      resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
-      classifyCurve(currentStroke);             // Step 3.3: curve classification
-      if (currentStroke.curveType === 'parametric') {
-        fitParametricPolynomial(currentStroke); // Step 3.1: cubic parametric fit
-      } else if (currentStroke.curveType === 'function') {
-        fitExplicitFunction(currentStroke);     // Step 3.4.1: fit y = f(x)
-      }
-      strokes.push(currentStroke);
-    }
-    currentStroke = null;
-    updateStrokeCount();
-    updateHint();
-    renderEquationPanel();                      // Step 3.2: update left pane
-    redraw();
-  } else if (mode === 'pan') {
-    if (activePointers.size === 0) {
-      panStart = null;
-      panOffsetStart = null;
-      canvas.classList.remove('panning');
-    }
-  }
+	if (mode === 'draw' && isDrawing) {
+		isDrawing = false;
+		if (currentStroke && currentStroke.points.length >= 1) {
+			normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
+			resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
+			fitParametricPolynomial(currentStroke);   // Step 3.1: cubic parametric fit
+			classifyCurve(currentStroke);             // Step 3.3: curve classification
+			generateEquationStrings(currentStroke);   // Step 3.2: format equation strings
+			strokes.push(currentStroke);
+		}
+		currentStroke = null;
+		updateStrokeCount();
+		updateHint();
+		renderEquationPanel();                      // Step 3.2: update left pane
+		redraw();
+	} else if (mode === 'pan') {
+		if (activePointers.size === 0) {
+			panStart = null;
+			panOffsetStart = null;
+			canvas.classList.remove('panning');
+		}
+	}
 });
 
 canvas.addEventListener('pointercancel', (e) => {
-  activePointers.delete(e.pointerId);
-  lastPinchDist = 0;
-  isDrawing = false;
-  currentStroke = null;
-  panStart = null;
-  panOffsetStart = null;
-  canvas.classList.remove('panning');
-  redraw();
+	activePointers.delete(e.pointerId);
+	lastPinchDist = 0;
+	isDrawing = false;
+	currentStroke = null;
+	panStart = null;
+	panOffsetStart = null;
+	canvas.classList.remove('panning');
+	redraw();
 });
 
 canvas.addEventListener('pointerleave', (e) => {
-  if (!isDrawing && !panStart) coordsDisplay.textContent = '';
+	if (!isDrawing && !panStart) coordsDisplay.textContent = '';
 });
 
 // ─── Wheel Zoom ───────────────────────────────────────────────────────────────
 
 canvas.addEventListener('wheel', (e) => {
-  e.preventDefault();
-  const sp = getScreenPoint(e);
+	e.preventDefault();
+	const sp = getScreenPoint(e);
 
-  // Normalise delta: deltaMode 0 = px, 1 = lines (~16px), 2 = pages (~600px)
-  const modeScale = e.deltaMode === 2 ? 600 : e.deltaMode === 1 ? 16 : 1;
-  const delta = e.deltaY * modeScale;
+	// Normalise delta: deltaMode 0 = px, 1 = lines (~16px), 2 = pages (~600px)
+	const modeScale = e.deltaMode === 2 ? 600 : e.deltaMode === 1 ? 16 : 1;
+	const delta = e.deltaY * modeScale;
 
-  // Exponential zoom: each pixel of scroll = 1.5% scale change
-  // Clamp raw factor to ±10% per wheel event to prevent jumps
-  const rawFactor = Math.exp(-delta * 0.015);
-  const factor = Math.min(1.10, Math.max(1 / 1.10, rawFactor));
+	// Exponential zoom: each pixel of scroll = 1.5% scale change
+	// Clamp raw factor to ±10% per wheel event to prevent jumps
+	const rawFactor = Math.exp(-delta * 0.015);
+	const factor = Math.min(1.10, Math.max(1 / 1.10, rawFactor));
 
-  applyZoom(factor, sp.x, sp.y);
+	applyZoom(factor, sp.x, sp.y);
 }, { passive: false });
 
 // ─── Color Helpers ────────────────────────────────────────────────────────────
 
 function setActiveColor(hex) {
-  activeColor = hex;
-  colorSwatch.style.background = hex;
-  colorPicker.value = hex;
-  paletteDots.forEach(dot => {
-    dot.classList.toggle('active', dot.dataset.color === hex);
-  });
+	activeColor = hex;
+	colorSwatch.style.background = hex;
+	colorPicker.value = hex;
+	paletteDots.forEach(dot => {
+		dot.classList.toggle('active', dot.dataset.color === hex);
+	});
 }
 
 // ─── Controls ────────────────────────────────────────────────────────────────
@@ -1345,96 +1221,202 @@ erasePartialBtn.addEventListener('click', () => setEraseMode('partial'));
 zoomInBtn.addEventListener('click', () => applyZoom(ZOOM_STEP, cssW() / 2, cssH() / 2));
 zoomOutBtn.addEventListener('click', () => applyZoom(1 / ZOOM_STEP, cssW() / 2, cssH() / 2));
 zoomResetBtn.addEventListener('click', () => {
-  // Restore initial scale (same formula as init)
-  scale = Math.min(cssW(), cssH()) / 20;
-  xOffset = cssW() / 2;
-  yOffset = cssH() / 2;
-  updateZoomDisplay();
-  redraw();
+	// Restore initial scale (same formula as init)
+	scale = Math.min(cssW(), cssH()) / 20;
+	xOffset = cssW() / 2;
+	yOffset = cssH() / 2;
+	updateZoomDisplay();
+	redraw();
 });
 
 undoBtn.addEventListener('click', () => {
-  if (strokes.length === 0) return;
-  strokes.pop();
-  updateStrokeCount();
-  updateHint();
-  renderEquationPanel();   // Step 3.2
-  redraw();
+	if (strokes.length === 0) return;
+	strokes.pop();
+	updateStrokeCount();
+	updateHint();
+	renderEquationPanel();   // Step 3.2
+	redraw();
 });
 
 clearBtn.addEventListener('click', () => {
-  if (strokes.length === 0 && !currentStroke) return;
-  strokes.length = 0; // safely empty the referenced array
-  currentStroke = null;
-  isDrawing = false;
-  updateStrokeCount();
-  updateHint();
-  renderEquationPanel();   // Step 3.2
-  redraw();
+	if (strokes.length === 0 && !currentStroke) return;
+	strokes = [];
+	currentStroke = null;
+	isDrawing = false;
+	updateStrokeCount();
+	updateHint();
+	renderEquationPanel();   // Step 3.2
+	redraw();
 });
 
-// ─── Step 3.2.X: Resizable Left Pane (No Collapse) ───────────────────────────
-const MIN_WIDTH = 220;
-const MAX_WIDTH = Math.min(600, window.innerWidth * 0.45);
-let isResizing = false;
-let resizeStartX = 0;
-let resizeStartWidth = 0;
+// Left Pane Resizer & Toggle Logic
+toggleBtn.addEventListener('click', () => {
+	leftPaneContainer.classList.remove('collapsed');
+	leftPane.style.transition = 'width 0.3s ease';
+	leftPane.style.width = '280px'; // Reasonable default width to reopen with
 
-resizeHandle.addEventListener('pointerdown', (e) => {
-  isResizing = true;
-  resizeStartX = e.clientX;
-  resizeStartWidth = leftPaneContainer.getBoundingClientRect().width;
-
-  // Disable CSS transitions temporarily to ensure smooth drag tracking
-  leftPaneContainer.style.transition = 'none';
-  document.body.style.cursor = 'col-resize';
-  e.preventDefault();
+	// Remove the inline transition style so subsequent drags are smooth and instant
+	setTimeout(() => {
+		leftPane.style.transition = '';
+	}, 300);
 });
 
-window.addEventListener('pointermove', (e) => {
-  if (!isResizing) return;
-  const deltaX = e.clientX - resizeStartX;
-  let newWidth = resizeStartWidth + deltaX;
+const SOFT_COLLAPSE_THRESHOLD = 150; // px
+const HARD_COLLAPSE_THRESHOLD = 60;  // px
+let isResizingPane = false;
 
-  // Directly clamp during drag
-  newWidth = Math.max(MIN_WIDTH, Math.min(newWidth, MAX_WIDTH));
-  leftPaneContainer.style.width = newWidth + 'px';
-});
+if (paneResizer && leftPane) {
+	paneResizer.addEventListener('pointerdown', (e) => {
+		isResizingPane = true;
+		paneResizer.setPointerCapture(e.pointerId);
+		document.body.style.cursor = 'col-resize';
+		document.body.style.userSelect = 'none'; // Prevent highlighting text while dragging
+		leftPane.style.transition = 'none';      // Disable animation for 1:1 real-time drag tracking
+		paneResizer.classList.add('dragging');
+	});
 
-window.addEventListener('pointerup', (e) => {
-  if (!isResizing) return;
-  isResizing = false;
-  document.body.style.cursor = '';
-  leftPaneContainer.style.transition = '';
-});
+	paneResizer.addEventListener('pointermove', (e) => {
+		if (!isResizingPane) return;
+
+		// Prevent expanding entirely over the right pane and tools
+		const maxW = window.innerWidth - 60;
+		let newWidth = Math.min(Math.max(e.clientX, 0), maxW);
+
+		if (newWidth <= HARD_COLLAPSE_THRESHOLD) {
+			// Hard collapse - user forcefully dragged into the collapsed zone
+			leftPane.style.transition = 'width 0.25s ease';
+			leftPaneContainer.classList.add('collapsed');
+			leftPane.style.width = '0px';
+
+			// Terminate the drag interaction immediately
+			isResizingPane = false;
+			paneResizer.releasePointerCapture(e.pointerId);
+			document.body.style.cursor = '';
+			document.body.style.userSelect = '';
+			paneResizer.classList.remove('dragging');
+
+			setTimeout(() => {
+				leftPane.style.transition = '';
+			}, 250);
+		} else {
+			leftPane.style.width = newWidth + 'px';
+		}
+	});
+
+	const stopResize = (e) => {
+		if (!isResizingPane) return;
+		isResizingPane = false;
+		paneResizer.releasePointerCapture(e.pointerId);
+		document.body.style.cursor = '';
+		document.body.style.userSelect = '';
+		paneResizer.classList.remove('dragging');
+
+		const currentWidth = leftPane.getBoundingClientRect().width;
+
+		if (currentWidth < SOFT_COLLAPSE_THRESHOLD) {
+			// Soft collapse - user released inside the buffer zone
+			leftPane.style.transition = 'width 0.3s ease';
+			leftPaneContainer.classList.add('collapsed');
+			leftPane.style.width = '0px';
+
+			setTimeout(() => {
+				leftPane.style.transition = '';
+			}, 300);
+		} else {
+			leftPane.style.transition = '';
+		}
+	};
+
+	paneResizer.addEventListener('pointerup', stopResize);
+	paneResizer.addEventListener('pointercancel', stopResize);
+}
+
+// CSV Upload logic
+if (csvUploadBtn && csvFileInput) {
+	csvUploadBtn.addEventListener('click', () => csvFileInput.click());
+	csvFileInput.addEventListener('change', (e) => {
+		const file = e.target.files[0];
+		if (!file) return;
+
+		const reader = new FileReader();
+		reader.onload = (event) => {
+			const text = event.target.result;
+			const lines = text.split('\n');
+			const rawPoints = []; // <--- ADDED for Option A
+			const points = [];
+
+			for (const line of lines) {
+				const trimmed = line.trim();
+				if (!trimmed) continue;
+
+				// Skip common header rows
+				if (trimmed.toLowerCase().includes('x') || trimmed.toLowerCase().includes('y')) continue;
+
+				const parts = trimmed.split(',');
+				if (parts.length >= 2) {
+					const x = parseFloat(parts[0]);
+					const y = parseFloat(parts[1]);
+					// Y is inverted for math convention (to match how drawn points are processed)
+					if (!isNaN(x) && !isNaN(y)) {
+						rawPoints.push({ x, y }); // Keep the true un-inverted values for logging
+						points.push({ x, y: -y }); // Apply transform for the pipeline
+					}
+				}
+			}
+
+			console.log("CSV input points (raw):", rawPoints); // Ensure logged points match the input file exactly
+
+			if (points.length > 0) {
+				// Feed into the exact same pipeline used by pointerup
+				const csvStroke = { color: activeColor, width: brushWidth, points: points };
+				normalizeStroke(csvStroke);
+				resampleStroke(csvStroke);
+				fitParametricPolynomial(csvStroke);
+				classifyCurve(csvStroke);
+				generateEquationStrings(csvStroke);
+				strokes.push(csvStroke);
+
+				updateStrokeCount();
+				updateHint();
+				renderEquationPanel();
+				redraw();
+			}
+
+			// Reset input to allow uploading the same file again
+			e.target.value = '';
+		};
+		reader.readAsText(file);
+	});
+}
+
 
 // ─── Keyboard Shortcuts ───────────────────────────────────────────────────────
 
 document.addEventListener('keydown', (e) => {
-  // Don't hijack shortcuts when user is typing in an input
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+	// Don't hijack shortcuts when user is typing in an input
+	if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
 
-  // Undo
-  if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
-    e.preventDefault();
-    undoBtn.click();
-  }
-  // Mode shortcuts
-  if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-    switch (e.key.toLowerCase()) {
-      case 'd': setMode('draw'); break;
-      case 'e': setMode('erase'); break;
-      case 'v':
-      case ' ':
-        e.preventDefault();
-        setMode('pan');
-        break;
-      case '=':
-      case '+': applyZoom(ZOOM_STEP, cssW() / 2, cssH() / 2); break;
-      case '-': applyZoom(1 / ZOOM_STEP, cssW() / 2, cssH() / 2); break;
-      case '0': zoomResetBtn.click(); break;
-    }
-  }
+	// Undo
+	if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
+		e.preventDefault();
+		undoBtn.click();
+	}
+	// Mode shortcuts
+	if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+		switch (e.key.toLowerCase()) {
+			case 'd': setMode('draw'); break;
+			case 'e': setMode('erase'); break;
+			case 'v':
+			case ' ':
+				e.preventDefault();
+				setMode('pan');
+				break;
+			case '=':
+			case '+': applyZoom(ZOOM_STEP, cssW() / 2, cssH() / 2); break;
+			case '-': applyZoom(1 / ZOOM_STEP, cssW() / 2, cssH() / 2); break;
+			case '0': zoomResetBtn.click(); break;
+		}
+	}
 });
 
 // ─── Resize Handling ──────────────────────────────────────────────────────────
@@ -1446,36 +1428,36 @@ window.addEventListener('resize', resizeCanvas);
 // ─── Init ─────────────────────────────────────────────────────────────────────
 
 (function init() {
-  setActiveColor(activeColor);
-  brushSlider.value = brushWidth;
+	setActiveColor(activeColor);
+	brushSlider.value = brushWidth;
 
-  // Initial canvas sizing
-  const wrapper = canvas.parentElement;
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.floor(wrapper.clientWidth * dpr);
-  canvas.height = Math.floor(wrapper.clientHeight * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+	// Initial canvas sizing
+	const wrapper = canvas.parentElement;
+	const dpr = window.devicePixelRatio || 1;
+	canvas.width = Math.floor(wrapper.clientWidth * dpr);
+	canvas.height = Math.floor(wrapper.clientHeight * dpr);
+	ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  // Set initial scale so world range [-10, 10] is visible.
-  // We target the shorter canvas dimension so both axes fit.
-  const initRange = 20;  // world units across (i.e. -10 to 10)
-  scale = Math.min(cssW(), cssH()) / initRange;
+	// Set initial scale so world range [-10, 10] is visible.
+	// We target the shorter canvas dimension so both axes fit.
+	const initRange = 20;  // world units across (i.e. -10 to 10)
+	scale = Math.min(cssW(), cssH()) / initRange;
 
-  // Center the world origin
-  xOffset = cssW() / 2;
-  yOffset = cssH() / 2;
+	// Center the world origin
+	xOffset = cssW() / 2;
+	yOffset = cssH() / 2;
 
-  setMode('draw');
-  updateHint();
-  updateStrokeCount();
-  updateZoomDisplay();
-  redraw();
+	setMode('draw');
+	updateHint();
+	updateStrokeCount();
+	updateZoomDisplay();
+	redraw();
 
-  paletteDots.forEach(dot => {
-    if (dot.dataset.color === activeColor) dot.classList.add('active');
-  });
+	paletteDots.forEach(dot => {
+		if (dot.dataset.color === activeColor) dot.classList.add('active');
+	});
 
-  console.log('[Draw2Function] Step 1.3 ready. Scale:', scale.toFixed(2), 'px/unit');
+	console.log('[Draw2Function] Step 1.3 ready. Scale:', scale.toFixed(2), 'px/unit');
 })();
 
 // ─── Public API (for Step 2) ──────────────────────────────────────────────────
@@ -1485,7 +1467,7 @@ window.addEventListener('resize', resizeCanvas);
  * Step 2 (curve fitting) will call this.
  */
 function getStrokes() {
-  return JSON.parse(JSON.stringify(strokes));
+	return JSON.parse(JSON.stringify(strokes));
 }
 
 /**
@@ -1493,14 +1475,14 @@ function getStrokes() {
  * Called by Step 2 after fitting a curve.
  */
 function addEquation(equationText, color) {
-  const placeholder = document.getElementById('equation-placeholder');
-  if (placeholder) placeholder.style.display = 'none';
+	const placeholder = document.getElementById('equation-placeholder');
+	if (placeholder) placeholder.style.display = 'none';
 
-  const card = document.createElement('div');
-  card.className = 'equation-card';
-  card.innerHTML = `
+	const card = document.createElement('div');
+	card.className = 'equation-card';
+	card.innerHTML = `
     <span class="equation-swatch" style="background:${color}"></span>
     <span class="equation-text">${equationText}</span>
   `;
-  equationList.appendChild(card);
+	equationList.appendChild(card);
 }

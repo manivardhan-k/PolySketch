@@ -1,0 +1,140 @@
+# Mask-Based Erase & Curve Merging
+
+Replace geometry-mutating partial erase with a mask-based approach, and add curve merging to prevent equation spam when redrawing over existing curves.
+
+## Proposed Changes
+
+### Erase Mask Canvas Layer
+
+#### [MODIFY] [index.html](file:///Users/mani/Draw2Function/index.html)
+
+Add a second `<canvas id="eraseMaskCanvas">` inside `#canvas-wrapper`, positioned absolutely on top of the drawing canvas with `pointer-events: none`.
+
+#### [MODIFY] [style.css](file:///Users/mani/Draw2Function/style.css)
+
+Add styling for `#eraseMaskCanvas`: absolute positioning, full width/height, `pointer-events: none`, `z-index: 2`.
+
+---
+
+### Erase Mask Setup & Rendering
+
+#### [MODIFY] [app.js](file:///Users/mani/Draw2Function/app.js)
+
+**New globals:**
+- `eraseMaskCanvas`, `eraseMaskCtx` — DOM refs for the mask canvas
+- `MERGE_DIST = 1.0` — world-unit threshold for curve merging
+- `MIN_SAMPLE_COUNT = 4` — minimum visible samples to keep a stroke
+- `isPartialErasing = false` — tracks whether a partial erase gesture is active
+
+**Modify [resizeCanvas()](file:///Users/mani/Draw2Function/app.js#73-94):**
+- Sync `eraseMaskCanvas` dimensions to match drawing canvas (same DPR logic).
+
+**Modify [redraw()](file:///Users/mani/Draw2Function/app.js#373-391):**
+- After drawing all strokes, apply erase mask: set `ctx.globalCompositeOperation = "destination-out"`, draw `eraseMaskCanvas` onto main canvas, then restore composite op to `"source-over"`.
+
+---
+
+### Replace Geometry-Based Partial Erase
+
+#### [MODIFY] [app.js](file:///Users/mani/Draw2Function/app.js)
+
+**Remove/gut [erasePartialAt()](file:///Users/mani/Draw2Function/app.js#1130-1267):**
+- Replace the entire segment-splitting function body with drawing circles onto `eraseMaskCanvas` at the erased position. Radius = `ERASE_RADIUS_PARTIAL` screen pixels (no conversion needed — mask is in screen space).
+
+**Remove helper functions** that are no longer called:
+- [segmentPointDist2](file:///Users/mani/Draw2Function/app.js#1054-1071), [segmentCircleParams](file:///Users/mani/Draw2Function/app.js#1072-1107) — still used by other code? No, only by [erasePartialAt](file:///Users/mani/Draw2Function/app.js#1130-1267). Keep them since they're harmless, but they become dead code.
+
+**Modify erase `pointerdown`:**
+- Set `isPartialErasing = true` when partial erase starts.
+
+**Modify erase `pointermove`:**
+- Continue drawing onto `eraseMaskCanvas` (line from previous position to current for smooth strokes).
+
+**Modify erase `pointerup`:**
+- If `isPartialErasing` was true, trigger `rebuildStrokesAfterErase()`, then clear erase mask and reset flag.
+
+---
+
+### Sample Visibility Test
+
+#### [MODIFY] [app.js](file:///Users/mani/Draw2Function/app.js)
+
+**New function `isSampleVisible(sample)`:**
+- Convert `sample.x, sample.y` world coords → screen coords via [worldToScreen()](file:///Users/mani/Draw2Function/app.js#105-112)
+- Multiply by `devicePixelRatio` for the mask canvas pixel lookup
+- Read 1×1 pixel from `eraseMaskCtx.getImageData()` at that location
+- Return `true` if alpha < 10 (visible), `false` if alpha ≥ 10 (erased)
+
+---
+
+### Rebuild Strokes After Erase
+
+#### [MODIFY] [app.js](file:///Users/mani/Draw2Function/app.js)
+
+**New function `rebuildStrokesAfterErase()`:**
+- For each stroke, filter `stroke.samples` using `isSampleVisible()`
+- If visible count < `MIN_SAMPLE_COUNT`: remove stroke entirely
+- Else: replace `stroke.samples` with filtered list, re-run [classifyCurve()](file:///Users/mani/Draw2Function/app.js#660-703) → [fitParametricPolynomial()](file:///Users/mani/Draw2Function/app.js#622-656) / [fitExplicitFunction()](file:///Users/mani/Draw2Function/app.js#706-750) → `generateEquationStrings()`
+- Call [updateStrokeCount()](file:///Users/mani/Draw2Function/app.js#395-399), [updateHint()](file:///Users/mani/Draw2Function/app.js#951-963), [renderEquationPanel()](file:///Users/mani/Draw2Function/app.js#896-950), [redraw()](file:///Users/mani/Draw2Function/app.js#373-391)
+
+---
+
+### Full Erase & Clear Sync
+
+#### [MODIFY] [app.js](file:///Users/mani/Draw2Function/app.js)
+
+**Modify `clearBtn` handler:**
+- Also clear `eraseMaskCanvas`.
+
+**Modify `undoBtn` handler:**
+- Also clear `eraseMaskCanvas` (since undo removes the last stroke, mask state may be stale).
+
+**Modify [eraseFullAt()](file:///Users/mani/Draw2Function/app.js#1030-1051):**
+- Keep as-is (removes full stroke from array), no mask interaction needed.
+
+---
+
+### Curve Merging
+
+#### [MODIFY] [app.js](file:///Users/mani/Draw2Function/app.js)
+
+**New function `findMergeTarget(newSamples, curves)`:**
+- For each curve, check if any new sample is within `MERGE_DIST` of any curve sample
+- Return the first matching curve, or `null`
+
+**Modify draw `pointerup`:**
+- After normalizing and resampling the new stroke, call `findMergeTarget()`
+- If merge target found: append new samples to target, re-run pipeline on target only, do NOT push new stroke
+- If no target: push new stroke as before
+
+**Undo with merging:**
+- Store undo history as an action stack. Each action is either `{ type: 'add', strokeIndex }` or `{ type: 'merge', curveIndex, previousSamples }`. Undo replays the inverse.
+
+---
+
+### Safety Guards
+
+#### [MODIFY] [app.js](file:///Users/mani/Draw2Function/app.js)
+
+- In [classifyCurve()](file:///Users/mani/Draw2Function/app.js#660-703): early return `curveType = null` if `samples.length < 2`  *(already exists)*
+- In [fitParametricPolynomial()](file:///Users/mani/Draw2Function/app.js#622-656) / [fitExplicitFunction()](file:///Users/mani/Draw2Function/app.js#706-750): if solve returns NaN, fallback to parametric / null  *(add NaN check)*
+- In [getEquationDisplay()](file:///Users/mani/Draw2Function/app.js#844-895): return `null` if `curveType` is null *(already exists)*
+
+---
+
+## Verification Plan
+
+### Manual Verification (via browser)
+
+1. **Open** [index.html](file:///Users/mani/Draw2Function/index.html) in browser
+2. **Smooth erase test**: Draw a long smooth curve → switch to partial erase → erase the middle → verify NO chunky gaps, smooth mask-based erasure
+3. **Loop erase test**: Draw a closed loop → partial erase part of it → on pointerup, verify the equation reclassifies (no longer "Closed Curve")
+4. **Vertical line test**: Draw a vertical line → erase the tip → verify it remains classified as a vertical line with updated equation
+5. **Equation update test**: Draw many strokes → erase several → verify equation list updates instantly on pointerup
+6. **Full erase test**: Click Clear → verify erase mask clears, placeholder text returns
+7. **Merge test**: Draw a curve → draw over part of it → verify only ONE equation appears (updated, not duplicated)
+8. **New curve test**: Draw a curve → draw far away → verify TWO equations appear
+9. **Undo test**: After merge, click Undo → verify the merged samples revert cleanly
+
+> [!NOTE]
+> No automated tests exist in this project. All verification is browser-based manual testing.

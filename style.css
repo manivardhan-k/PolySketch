@@ -89,35 +89,31 @@ body {
 }
 
 /* ===================================================
-   Left Pane
+   Left Pane & Resizer
    =================================================== */
 #left-pane-container {
   display: flex;
-  flex-direction: row;
-  height: 100%;
   position: relative;
   z-index: 10;
-  /* Allow the container to shrink-wrap its contents */
-}
-
-#left-pane-container {
-  display: flex;
-  position: relative;
-  z-index: 10;
-  width: 280px;
-  min-width: 150px;
   height: 100%;
   background: var(--bg-surface);
-  border-right: 1px solid var(--border);
   flex-shrink: 0;
 }
 
 #left-pane {
-  width: 100%;
+  width: 280px;
+  /* Default open width */
   height: 100%;
   display: flex;
   flex-direction: column;
+  border-right: 1px solid var(--border);
   overflow: hidden;
+  flex-shrink: 0;
+}
+
+#left-pane-container.collapsed #left-pane {
+  width: 0 !important;
+  border-right: none;
 }
 
 #resize-handle {
@@ -132,9 +128,80 @@ body {
   transition: background 0.15s ease;
 }
 
-#resize-handle:hover, #resize-handle:active {
+#resize-handle:hover,
+#resize-handle:active {
   background: var(--accent-light);
   opacity: 0.5;
+}
+
+#pane-resizer {
+  width: 8px;
+  cursor: col-resize;
+  background: transparent;
+  position: absolute;
+  right: -4px;
+  top: 0;
+  bottom: 0;
+  z-index: 20;
+  transition: background 0.2s ease;
+}
+
+#pane-resizer:hover,
+#pane-resizer.dragging {
+  background: var(--accent);
+}
+
+#left-pane-container.collapsed #pane-resizer,
+#left-pane-container.collapsed #resize-handle {
+  display: none;
+}
+
+/* Toggle Button with Fade-in Animation */
+@keyframes fadeInToggle {
+  0% {
+    opacity: 0;
+    transform: translateY(-50%) translateX(-10px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(-50%) translateX(0);
+  }
+}
+
+#toggle-left-pane {
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 48px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-left: none;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.2);
+  transition: color 0.2s ease, background 0.2s ease;
+}
+
+#left-pane-container.collapsed #toggle-left-pane {
+  display: flex;
+  animation: fadeInToggle 0.3s ease forwards;
+}
+
+#toggle-left-pane:hover {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+}
+
+#left-pane-container.collapsed #toggle-left-pane svg {
+  transform: rotate(180deg);
 }
 
 #left-header {
@@ -267,6 +334,7 @@ body {
 .eq-line::-webkit-scrollbar {
   height: 4px;
 }
+
 .eq-line::-webkit-scrollbar-thumb {
   background: var(--border);
   border-radius: 2px;
