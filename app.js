@@ -1,6 +1,14 @@
 /**
  * Draw2Function — app.js
  * Step 1.3: Partial Erase Fix, Initial Scale, Dynamic Grid, Brighter Axes
+ *
+ * Correctness pass (point collection & parametric form):
+ *   FIX-1  normalizeStroke   — filter non-finite source points before processing
+ *   FIX-2  resampleStroke    — guard against NaN/zero totalLen
+ *   FIX-3  CSV reader        — replace character-based header heuristic with
+ *                              parse-first approach; use isFinite(); warn on empty
+ *   FIX-4  Drawing pointerdown — isFinite guard on seed world-point
+ *   FIX-5  Drawing pointermove — isFinite guard before appending world-point
  */
 
 // ─── State ──────────────────────────────────────────────────────────────────
@@ -421,8 +429,9 @@ const MIN_NORMALIZED_DIST = 0.1; // world units
  *
  * Rules:
  * • Original `points` array is NEVER mutated.
+ * • Non-finite points (NaN / ±Infinity) are filtered out before processing.
  * • Iterate in order; accept a point only if it is at least
- * MIN_NORMALIZED_DIST from the last accepted point.
+ *   MIN_NORMALIZED_DIST from the last accepted point.
  * • First and last points are always preserved.
  * • No averaging, reordering, or smoothing — pure discard.
  *
@@ -435,21 +444,32 @@ function normalizeStroke(stroke) {
 		return;
 	}
 
-	const minD2 = MIN_NORMALIZED_DIST * MIN_NORMALIZED_DIST;
-	const out = [src[0]]; // always keep first point
+	// FIX-1: Remove any non-finite points before the pipeline touches them.
+	// A bad coordinate (NaN/Infinity) anywhere in the source array would
+	// otherwise propagate silently through every downstream step.
+	const valid = src.filter(p => isFinite(p.x) && isFinite(p.y));
 
-	for (let i = 1; i < src.length - 1; i++) {
+	if (valid.length === 0) {
+		console.warn('[Draw2Function] normalizeStroke: all source points were non-finite — stroke discarded.');
+		stroke.normalizedPoints = [];
+		return;
+	}
+
+	const minD2 = MIN_NORMALIZED_DIST * MIN_NORMALIZED_DIST;
+	const out = [valid[0]]; // always keep first point
+
+	for (let i = 1; i < valid.length - 1; i++) {
 		const prev = out[out.length - 1];
-		const dx = src[i].x - prev.x;
-		const dy = src[i].y - prev.y;
+		const dx = valid[i].x - prev.x;
+		const dy = valid[i].y - prev.y;
 		if (dx * dx + dy * dy >= minD2) {
-			out.push(src[i]);
+			out.push(valid[i]);
 		}
 	}
 
 	// Always keep the final endpoint (preserves stroke terminus exactly)
-	if (src.length > 1) {
-		out.push(src[src.length - 1]);
+	if (valid.length > 1) {
+		out.push(valid[valid.length - 1]);
 	}
 
 	stroke.normalizedPoints = out;
@@ -471,10 +491,10 @@ const RESAMPLE_SPACING = 0.25; // world units
  * 1. Compute cumulative arc-length table over normalizedPoints.
  * 2. Walk target distances d = 0, RESAMPLE_SPACING, 2*RESAMPLE_SPACING, …
  * 3. For each d, locate the spanning segment by binary search, then
- * linearly interpolate x and y.
+ *    linearly interpolate x and y.
  * 4. Assign t = d / totalLength, clamped to [0, 1].
  * 5. Force first sample = exact first point with t=0,
- * last sample  = exact last  point with t=1.
+ *    last sample  = exact last  point with t=1.
  *
  * Rules:
  * • normalizedPoints is NEVER mutated.
@@ -501,6 +521,19 @@ function resampleStroke(stroke) {
 		arcLen[i] = arcLen[i - 1] + Math.sqrt(dx * dx + dy * dy);
 	}
 	const totalLen = arcLen[arcLen.length - 1];
+
+	// FIX-2: Guard against a non-finite or zero total arc length.
+	// This can happen if normalizedPoints somehow still contains bad coords,
+	// or if the stroke is a single degenerate tap where all points coincide.
+	// Emit a minimal 2-sample output so downstream steps receive valid arrays.
+	if (!isFinite(totalLen) || totalLen <= 0) {
+		console.warn('[Draw2Function] resampleStroke: degenerate arc length (' + totalLen + ') — emitting endpoint samples only.');
+		stroke.samples = [
+			{ x: pts[0].x, y: pts[0].y, t: 0 },
+			{ x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, t: 1 },
+		];
+		return;
+	}
 
 	// Ensure at least 2 samples even for very short strokes
 	const N = Math.max(1, Math.floor(totalLen / RESAMPLE_SPACING));
@@ -530,7 +563,7 @@ function resampleStroke(stroke) {
 			y = pts[seg].y + frac * (pts[seg + 1].y - pts[seg].y);
 		}
 
-		samples.push({ x, y, t: totalLen > 0 ? d / totalLen : 0 });
+		samples.push({ x, y, t: d / totalLen });
 	}
 
 	// ── 3. Force exact endpoints ──
@@ -541,10 +574,166 @@ function resampleStroke(stroke) {
 }
 
 
+// ─── Step 2.3: CSV Exact Sample Builder ──────────────────────────────────────
+
+/**
+ * Build stroke.samples directly from the original CSV points without any
+ * arc-length resampling.
+ *
+ * Why this is necessary for CSV strokes
+ * ──────────────────────────────────────
+ * resampleStroke produces uniformly spaced interpolated positions that sit
+ * BETWEEN the original CSV coordinates. When the polynomial fitter minimises
+ * RMSE against those interpolated positions it does NOT guarantee the curve
+ * passes through the original coordinates — so a parabola defined by exact
+ * (x, y) pairs can miss its own defining points.
+ *
+ * This function assigns each original CSV point its exact arc-length t value
+ * and places it verbatim into stroke.samples. The fitter then optimises
+ * against the true CSV coordinates, and for a well-chosen degree (handled by
+ * adaptive selection with RMSE_THRESHOLD_CSV = 0.005) the residuals collapse
+ * to floating-point noise.
+ *
+ * Rules:
+ *   • stroke.points is NEVER mutated.
+ *   • Non-finite points are filtered (consistent with normalizeStroke).
+ *   • t ∈ [0, 1], monotonically increasing by arc length.
+ *   • t[0] = 0 and t[last] = 1 exactly.
+ *   • If all points coincide (zero total length) t is distributed uniformly.
+ *
+ * @param {object} stroke — mutated in-place: stroke.samples is set.
+ */
+function buildCSVSamples(stroke) {
+	const src = stroke.points;
+
+	// Filter to valid finite points — mirrors normalizeStroke's safety check
+	const valid = src.filter(p => isFinite(p.x) && isFinite(p.y));
+
+	if (valid.length === 0) {
+		stroke.samples = [];
+		return;
+	}
+	if (valid.length === 1) {
+		stroke.samples = [{ x: valid[0].x, y: valid[0].y, t: 0 }];
+		return;
+	}
+
+	// Cumulative arc-length table over the original CSV points
+	const arcLen = new Float64Array(valid.length);
+	for (let i = 1; i < valid.length; i++) {
+		const dx = valid[i].x - valid[i - 1].x;
+		const dy = valid[i].y - valid[i - 1].y;
+		arcLen[i] = arcLen[i - 1] + Math.sqrt(dx * dx + dy * dy);
+	}
+	const totalLen = arcLen[arcLen.length - 1];
+
+	// Degenerate: all points coincide — distribute t uniformly so the fitter
+	// at least receives a valid, non-NaN t array
+	if (!isFinite(totalLen) || totalLen <= 0) {
+		stroke.samples = valid.map((p, i) => ({
+			x: p.x,
+			y: p.y,
+			t: i / (valid.length - 1),
+		}));
+		stroke.samples[0].t = 0;
+		stroke.samples[stroke.samples.length - 1].t = 1;
+		return;
+	}
+
+	// Build samples: each original CSV point at its exact arc-length t value
+	const samples = valid.map((p, i) => ({
+		x: p.x,
+		y: p.y,
+		t: arcLen[i] / totalLen,
+	}));
+
+	// Force exact endpoint t values to eliminate any floating-point drift
+	samples[0].t = 0;
+	samples[samples.length - 1].t = 1;
+
+	stroke.samples = samples;
+
+	console.log(
+		`[Draw2Function] buildCSVSamples: ${samples.length} exact points` +
+		`  arc length=${totalLen.toFixed(4)} world units` +
+		`  t[0]=${samples[0].t}  t[last]=${samples[samples.length - 1].t}`
+	);
+}
+
+
 // ─── Step 3.1: Parametric Polynomial Fitting ─────────────────────────────────────
 
-/** Degree of the fitted polynomial.  Cubic (3) captures curvature well. */
-const POLY_DEGREE = 3;
+/**
+ * Degree caps and RMSE thresholds for the adaptive polynomial fitter.
+ *
+ * Hand-drawn strokes
+ * ──────────────────
+ *   Max degree : 3 (cubic)
+ *     Human gestures contain at most one inflection; cubic is an adequate cap.
+ *     Going higher would fit noise, not intent.
+ *   RMSE threshold : 0.15 world units  (≈ 6 px at default 40 px/unit scale)
+ *     Generous because hand-jitter means we want the simplest model that
+ *     captures the shape, not the wobble.
+ *
+ * CSV strokes
+ * ───────────
+ *   Max degree : 6 (sextic)
+ *     Covers y = x², x³, sin/cos approximations, and multi-peak curves.
+ *   RMSE threshold : 0.005 world units  (essentially exact for clean data)
+ *     The resampled samples lie exactly on the input curve (piecewise linear
+ *     interpolation between CSV points), so a well-chosen degree should
+ *     reproduce the data to floating-point precision.
+ *
+ * Degree selection (both cases):
+ *   Try degree 1 → compute RMSE → if RMSE ≤ threshold, accept and stop.
+ *   Otherwise try degree 2, 3, …, maxDegree.
+ *   If no degree meets the threshold, use the highest degree attempted
+ *   (best available fit).
+ */
+const POLY_MAX_DEGREE_DRAWN = 3;     // cubic cap for hand-drawn strokes
+const POLY_MAX_DEGREE_CSV = 6;     // sextic cap for CSV strokes
+const RMSE_THRESHOLD_DRAWN = 0.15;  // world units — generous for human jitter
+const RMSE_THRESHOLD_CSV = 0.005; // world units — tight for exact numeric data
+
+/**
+ * Evaluate a polynomial at parameter value `t` using Horner's method.
+ * coeffs[i] is the coefficient of t^i  (coeffs[0] = constant term).
+ * Horner is numerically more stable than direct power evaluation.
+ *
+ * @param {number[]} coeffs
+ * @param {number}   t
+ * @returns {number}
+ */
+function evaluatePolynomial(coeffs, t) {
+	let val = 0;
+	for (let i = coeffs.length - 1; i >= 0; i--) {
+		val = val * t + coeffs[i];
+	}
+	return val;
+}
+
+/**
+ * Compute the combined 2-D RMSE (world units) between a set of samples and
+ * the parametric curve (ax, ay) evaluated at each sample's `t` value.
+ *
+ *   RMSE = sqrt( mean_i( (x_i − x̂(t_i))² + (y_i − ŷ(t_i))² ) )
+ *
+ * A value of 0 means the curve passes exactly through every sample.
+ *
+ * @param {{ x:number, y:number, t:number }[]} samples
+ * @param {number[]} ax  — x(t) polynomial coefficients
+ * @param {number[]} ay  — y(t) polynomial coefficients
+ * @returns {number}
+ */
+function computeFitRMSE(samples, ax, ay) {
+	let sum = 0;
+	for (const s of samples) {
+		const ex = evaluatePolynomial(ax, s.t) - s.x;
+		const ey = evaluatePolynomial(ay, s.t) - s.y;
+		sum += ex * ex + ey * ey;
+	}
+	return Math.sqrt(sum / samples.length);
+}
 
 // ─── Step 3.3: Curve Classification ───────────────────────────────────────────
 const CLOSED_LOOP_DIST = 1.0;   // world units — max gap between first & last sample
@@ -626,36 +815,102 @@ function solveLeastSquares(A, N, cols, b) {
 }
 
 /**
- * Fit degree-3 parametric polynomials x(t) and y(t) to stroke.samples
- * using ordinary least squares.
+ * Fit parametric polynomials x(t) and y(t) to stroke.samples using adaptive
+ * degree selection.
  *
- * Stores:
- * stroke.parametricFit = { degree: 3, ax: [a0…a3], ay: [b0…b3] }
+ * Algorithm
+ * ─────────
+ *   1. Choose maxDegree and RMSE threshold from stroke.isCSV.
+ *   2. For degree d = 1, 2, …, maxFeasible (≤ maxDegree, ≤ samples.length−1):
+ *        a. Build Vandermonde design matrix over {t_i}.
+ *        b. Solve normal equations for x and y independently (least-squares).
+ *        c. Compute 2-D RMSE on the samples using evaluatePolynomial / computeFitRMSE.
+ *        d. Accept this degree and stop if RMSE ≤ threshold.
+ *   3. If no degree met the threshold, keep the highest degree attempted
+ *      (it is the best available fit).
+ *   4. Store: stroke.parametricFit = { degree, ax, ay, rmse }
+ *
+ * Why this prevents over-fitting for hand-drawn strokes:
+ *   A straight line will have near-zero RMSE at degree 1, so degree 1 is
+ *   chosen immediately.  A gentle arc will pass the degree-2 threshold.
+ *   Only genuinely complex curves reach degree 3.
+ *
+ * Why this improves CSV accuracy:
+ *   CSV data is exact; the RMSE threshold is very tight (0.005 world units).
+ *   If a parabola can be captured by degree 2 within that tolerance it will
+ *   be.  Multi-peak functions climb to degree 5 or 6 as needed.
  *
  * Rules:
- * • samples is NEVER mutated.
- * • No smoothing, sorting, or external libraries.
- * • Returns zero coefficients for degenerate strokes.
+ *   • samples is NEVER mutated.
+ *   • No smoothing, sorting, or external libraries.
+ *   • Degenerate strokes receive a degree-1 zero fit.
+ *
+ * @param {object} stroke — mutated in-place: stroke.parametricFit is set.
  */
 function fitParametricPolynomial(stroke) {
 	const samples = stroke.samples;
-	const cols = POLY_DEGREE + 1;
 
-	const zero = () => new Array(cols).fill(0);
+	// Helper: zero coefficient array of length (d+1)
+	const zeroCols = (d) => new Array(d + 1).fill(0);
 
-	if (!samples || samples.length < cols) {
-		stroke.parametricFit = { degree: POLY_DEGREE, ax: zero(), ay: zero() };
+	// Degenerate: not enough samples to fit anything useful
+	if (!samples || samples.length < 2) {
+		stroke.parametricFit = { degree: 1, ax: zeroCols(1), ay: zeroCols(1), rmse: Infinity };
 		return;
 	}
 
-	const { A, N } = buildDesignMatrix(samples, POLY_DEGREE);
-	const xVals = samples.map(s => s.x);
-	const yVals = samples.map(s => s.y);
+	const isCSV = !!stroke.isCSV;
+	const maxDegree = isCSV ? POLY_MAX_DEGREE_CSV : POLY_MAX_DEGREE_DRAWN;
+	const threshold = isCSV ? RMSE_THRESHOLD_CSV : RMSE_THRESHOLD_DRAWN;
 
-	const ax = solveLeastSquares(A, N, cols, xVals) ?? zero();
-	const ay = solveLeastSquares(A, N, cols, yVals) ?? zero();
+	// A degree-d polynomial requires at least d+1 samples; cap accordingly.
+	const maxFeasible = Math.min(maxDegree, samples.length - 1);
 
-	stroke.parametricFit = { degree: POLY_DEGREE, ax, ay };
+	let bestFit = null; // { degree, ax, ay, rmse } — updated each iteration
+
+	for (let degree = 1; degree <= maxFeasible; degree++) {
+		const cols = degree + 1;
+
+		const { A, N } = buildDesignMatrix(samples, degree);
+		const xVals = samples.map(s => s.x);
+		const yVals = samples.map(s => s.y);
+
+		const ax = solveLeastSquares(A, N, cols, xVals);
+		const ay = solveLeastSquares(A, N, cols, yVals);
+
+		// solveLeastSquares returns null for singular / under-determined systems
+		if (!ax || !ay) continue;
+
+		const rmse = computeFitRMSE(samples, ax, ay);
+
+		// Always keep the latest successful fit (guarantees bestFit is set even
+		// if no degree meets the threshold — we fall back to the highest tried).
+		bestFit = { degree, ax, ay, rmse };
+
+		// Accept the lowest degree that satisfies the error budget and stop.
+		if (isFinite(rmse) && rmse <= threshold) break;
+	}
+
+	// Fallback: every solveLeastSquares call returned null (should be extremely rare)
+	if (!bestFit) {
+		stroke.parametricFit = { degree: 1, ax: zeroCols(1), ay: zeroCols(1), rmse: Infinity };
+		console.warn('[Draw2Function] fitParametricPolynomial: solver returned null for all degrees — using zero coefficients.');
+		return;
+	}
+
+	stroke.parametricFit = bestFit;
+
+	// ── Verification log ──────────────────────────────────────────────────────
+	// Log selected degree, RMSE, and coefficients so they can be inspected in
+	// the browser console for every stroke. Leave these in; they are lightweight
+	// and invaluable for debugging the fitting pipeline.
+	const tag = isCSV ? 'CSV' : 'drawn';
+	console.log(
+		`[Draw2Function] fit (${tag}): degree=${bestFit.degree}` +
+		`  rmse=${bestFit.rmse.toFixed(6)} world units` +
+		`\n  x(t): [${bestFit.ax.map(v => v.toFixed(5)).join(', ')}]` +
+		`\n  y(t): [${bestFit.ay.map(v => v.toFixed(5)).join(', ')}]`
+	);
 }
 
 
@@ -705,15 +960,15 @@ function classifyCurve(stroke) {
 
 /**
  * Convert a parametric coefficient array into a readable polynomial string.
- * e.g. [1.5, -0.3, 0, 0.12] → "1.5 - 0.3\u00b7t + 0.12\u00b7t\u00b3"
+ * e.g. [1.5, -0.3, 0, 0.12] → "1.5 - 0.3·t + 0.12·t³"
  *
  * - Near-zero coefficients (|c| < COEFF_EPSILON) are omitted
  * - Signs are written as " + " / " - " between terms
- * - t^1 is written as "t", t^2 as "t\u00b2", t^3 as "t\u00b3"
+ * - t^1 is written as "t", t^2 as "t²", t^3 as "t³"
  */
 const COEFF_EPSILON = 0.0005; // treat smaller values as zero
 const COEFF_DECIMALS = 3;     // decimal places in displayed coefficients
-const SUPERSCRIPTS = ['', '', '\u00b2', '\u00b3', '\u2074', '\u2075'];
+const SUPERSCRIPTS = ['', '', '\u00b2', '\u00b3', '\u2074', '\u2075', '\u2076', '\u2077', '\u2078'];
 
 function formatPolynomial(varName, coeffs) {
 	const terms = [];
@@ -903,8 +1158,8 @@ function strokeScreenDistance(stroke, sx, sy) {
 	return Math.sqrt(minD2);
 }
 
-const ERASE_RADIUS_FULL = 20; // px screen — full-stroke proximity threshold
-const ERASE_RADIUS_PARTIAL = 40; // px screen — partial brush radius
+const ERASE_RADIUS_FULL = 15; // px screen — full-stroke proximity threshold
+const ERASE_RADIUS_PARTIAL = 15; // px screen — partial brush radius
 
 /**
  * Full-stroke erase: find and remove the nearest stroke within threshold.
@@ -1069,8 +1324,15 @@ canvas.addEventListener('pointerdown', (e) => {
 	const sp = getScreenPoint(e);
 
 	if (mode === 'draw') {
-		isDrawing = true;
+		// FIX-4: Guard the seed world-point against non-finite coordinates.
+		// screenToWorld divides by scale; if scale were ever 0 the result
+		// would be ±Infinity and corrupt the entire stroke.
 		const wp = screenToWorld(sp.x, sp.y);
+		if (!isFinite(wp.x) || !isFinite(wp.y)) {
+			console.warn('[Draw2Function] pointerdown: non-finite world point, ignoring.');
+			return;
+		}
+		isDrawing = true;
 		currentStroke = { color: activeColor, width: brushWidth, points: [wp] };
 		redraw();
 	} else if (mode === 'erase') {
@@ -1094,7 +1356,10 @@ canvas.addEventListener('pointermove', (e) => {
 	const wp = screenToWorld(sp.x, sp.y);
 
 	// Coords display (in world space, Y inverted for math convention)
-	coordsDisplay.textContent = `x: ${wp.x.toFixed(1)}  y: ${(-wp.y).toFixed(1)}`;
+	// Only update display if coordinates are valid
+	if (isFinite(wp.x) && isFinite(wp.y)) {
+		coordsDisplay.textContent = `x: ${wp.x.toFixed(1)}  y: ${(-wp.y).toFixed(1)}`;
+	}
 
 	// Pinch-to-zoom (two active pointers)
 	if (activePointers.size === 2) {
@@ -1114,6 +1379,12 @@ canvas.addEventListener('pointermove', (e) => {
 
 	if (mode === 'draw' && isDrawing && currentStroke) {
 		e.preventDefault();
+
+		// FIX-5: Reject non-finite world points before they can enter the stroke.
+		// This prevents a malformed pointer event from injecting NaN/Infinity
+		// into the points array and corrupting every downstream step.
+		if (!isFinite(wp.x) || !isFinite(wp.y)) return;
+
 		const last = currentStroke.points[currentStroke.points.length - 1];
 		const dx = wp.x - last.x;
 		const dy = wp.y - last.y;
@@ -1139,9 +1410,27 @@ canvas.addEventListener('pointerup', (e) => {
 	if (mode === 'draw' && isDrawing) {
 		isDrawing = false;
 		if (currentStroke && currentStroke.points.length >= 1) {
+			// ── Endpoint rounding for hand-drawn strokes ──────────────────────
+			// Round the first and last collected world-points to 0.1 world units
+			// before the pipeline runs. This snaps endpoints to a coarse grid,
+			// treating near-identical start/end positions as the same point and
+			// reducing sensitivity to hand-jitter at stroke boundaries.
+			// Interior points are deliberately NOT rounded — shape is preserved.
+			const rawPts = currentStroke.points;
+			const snap = (v) => Math.round(v * 10) / 10;
+			rawPts[0] = { x: snap(rawPts[0].x), y: snap(rawPts[0].y) };
+			if (rawPts.length >= 2) {
+				const li = rawPts.length - 1;
+				rawPts[li] = { x: snap(rawPts[li].x), y: snap(rawPts[li].y) };
+			}
+			console.log(
+				`[Draw2Function] drawn endpoints (rounded): start=(${rawPts[0].x}, ${rawPts[0].y})` +
+				(rawPts.length >= 2 ? `  end=(${rawPts[rawPts.length - 1].x}, ${rawPts[rawPts.length - 1].y})` : '')
+			);
+
 			normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
 			resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
-			fitParametricPolynomial(currentStroke);   // Step 3.1: cubic parametric fit
+			fitParametricPolynomial(currentStroke);   // Step 3.1: adaptive parametric fit
 			classifyCurve(currentStroke);             // Step 3.3: curve classification
 			generateEquationStrings(currentStroke);   // Step 3.2: format equation strings
 			strokes.push(currentStroke);
@@ -1342,45 +1631,63 @@ if (csvUploadBtn && csvFileInput) {
 		reader.onload = (event) => {
 			const text = event.target.result;
 			const lines = text.split('\n');
-			const rawPoints = []; // <--- ADDED for Option A
+			const rawPoints = [];
 			const points = [];
 
 			for (const line of lines) {
 				const trimmed = line.trim();
 				if (!trimmed) continue;
 
-				// Skip common header rows
-				if (trimmed.toLowerCase().includes('x') || trimmed.toLowerCase().includes('y')) continue;
-
+				// FIX-3a: Parse first, skip if non-numeric.
+				// The old approach — skipping any line that contains the letters
+				// 'x' or 'y' — was evaluated BEFORE parsing and could silently
+				// discard valid data rows. Now we attempt to parse x and y
+				// immediately; a line is skipped only if at least one value is
+				// non-finite (covers NaN from bad text AND Infinity from the
+				// string "Infinity").
 				const parts = trimmed.split(',');
-				if (parts.length >= 2) {
-					const x = parseFloat(parts[0]);
-					const y = parseFloat(parts[1]);
-					// Y is inverted for math convention (to match how drawn points are processed)
-					if (!isNaN(x) && !isNaN(y)) {
-						rawPoints.push({ x, y }); // Keep the true un-inverted values for logging
-						points.push({ x, y: -y }); // Apply transform for the pipeline
-					}
-				}
+				if (parts.length < 2) continue;
+
+				const x = parseFloat(parts[0]);
+				const y = parseFloat(parts[1]);
+
+				// FIX-3b: Use isFinite() instead of !isNaN().
+				// parseFloat("Infinity") → Infinity, which passes !isNaN but
+				// would corrupt the pipeline. isFinite() rejects both NaN and
+				// ±Infinity, ensuring only real finite coordinates enter.
+				if (!isFinite(x) || !isFinite(y)) continue;
+
+				rawPoints.push({ x, y });
+				// Y is inverted: CSV uses math convention (positive = up),
+				// world space uses screen convention (positive = down).
+				points.push({ x, y: -y });
 			}
 
-			console.log("CSV input points (raw):", rawPoints); // Ensure logged points match the input file exactly
+			console.log('[Draw2Function] CSV input points (raw):', rawPoints);
 
-			if (points.length > 0) {
-				// Feed into the exact same pipeline used by pointerup
-				const csvStroke = { color: activeColor, width: brushWidth, points: points };
-				normalizeStroke(csvStroke);
-				resampleStroke(csvStroke);
-				fitParametricPolynomial(csvStroke);
-				classifyCurve(csvStroke);
-				generateEquationStrings(csvStroke);
-				strokes.push(csvStroke);
-
-				updateStrokeCount();
-				updateHint();
-				renderEquationPanel();
-				redraw();
+			// FIX-3c: Warn explicitly when the file produced no usable points.
+			// Previously the code silently did nothing, giving no feedback.
+			if (points.length === 0) {
+				console.warn('[Draw2Function] CSV: no valid finite numeric points found. Check that the file contains comma-separated numbers and no non-numeric columns.');
+				e.target.value = '';
+				return;
 			}
+
+			// Feed into the exact same pipeline used by pointerup.
+			// isCSV: true instructs fitParametricPolynomial to use the tighter
+			// RMSE threshold and higher degree cap appropriate for exact data.
+			const csvStroke = { color: activeColor, width: brushWidth, points: points, isCSV: true };
+			normalizeStroke(csvStroke);   // Step 2.1: filter non-finite points
+			buildCSVSamples(csvStroke);   // Step 2.3: exact CSV points with arc-length t — NOT resampled
+			fitParametricPolynomial(csvStroke);
+			classifyCurve(csvStroke);
+			generateEquationStrings(csvStroke);
+			strokes.push(csvStroke);
+
+			updateStrokeCount();
+			updateHint();
+			renderEquationPanel();
+			redraw();
 
 			// Reset input to allow uploading the same file again
 			e.target.value = '';
