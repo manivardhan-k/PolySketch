@@ -385,8 +385,89 @@ function renderStroke(stroke) {
 }
 
 /**
+ * Render a CSV stroke by evaluating its Catmull-Rom spline segment by segment.
+ * This draws the true interpolating curve — guaranteed to pass through every
+ * CSV knot — rather than the raw quadratic-Bézier approximation of renderStroke.
+ *
+ * Invariant: "CSV rendering uses interpolation, never regression."
+ *
+ * @param {object} stroke  A stroke with stroke.spline set by buildCatmullRomSpline.
+ */
+function renderSplineCurve(stroke) {
+	const spline = stroke.spline;
+	if (!spline || spline.segments.length === 0) {
+		// Degenerate: fall back to raw-point rendering
+		renderStroke(stroke);
+		return;
+	}
+
+	ctx.save();
+	ctx.translate(xOffset, yOffset);
+	ctx.scale(scale, scale);
+	ctx.lineWidth = stroke.width / scale;
+	ctx.strokeStyle = stroke.color;
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
+
+	// March through each cubic segment in 200 sub-steps (smooth at any zoom level)
+	const STEPS = 200;
+	ctx.beginPath();
+	let first = true;
+	for (const seg of spline.segments) {
+		for (let i = 0; i <= STEPS; i++) {
+			const u = i / STEPS;
+			const x = evaluatePolynomial(seg.ax, u);
+			const y = evaluatePolynomial(seg.ay, u);
+			if (first) { ctx.moveTo(x, y); first = false; }
+			else ctx.lineTo(x, y);
+		}
+	}
+	ctx.stroke();
+	ctx.restore();
+}
+
+/**
+ * Render the original CSV input points as filled circles on top of the spline.
+ * Provides the "raw dots" layer so the user can visually verify every CSV
+ * coordinate (including (0,0)) lies exactly on the rendered curve.
+ *
+ * @param {object} stroke  A CSV stroke; stroke.points holds world-space coords.
+ */
+function renderCSVDots(stroke) {
+	ctx.save();
+	ctx.translate(xOffset, yOffset);
+	ctx.scale(scale, scale);
+
+	// Draw filled dot at each original CSV point
+	const r = 4.5 / scale;  // 4.5 screen-px radius, zoom-independent
+	ctx.fillStyle = stroke.color;
+	for (const p of stroke.points) {
+		if (!isFinite(p.x) || !isFinite(p.y)) continue;
+		ctx.beginPath();
+		ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+		ctx.fill();
+	}
+
+	// White ring outline so dots are visible against any curve colour
+	ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+	ctx.lineWidth = 1.2 / scale;
+	for (const p of stroke.points) {
+		if (!isFinite(p.x) || !isFinite(p.y)) continue;
+		ctx.beginPath();
+		ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+		ctx.stroke();
+	}
+
+	ctx.restore();
+}
+
+/**
  * Clear and redraw everything in the correct order:
  * 1. Dynamic grid  2. Axes & labels  3. Strokes
+ *
+ * Rendering dispatch:
+ *   CSV strokes  → renderSplineCurve (interpolating spline) + renderCSVDots
+ *   Drawn strokes → renderStroke (raw quadratic-Bézier — approximate is fine)
  */
 function redraw() {
 	ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -395,7 +476,12 @@ function redraw() {
 	drawAxes();
 
 	for (const stroke of strokes) {
-		renderStroke(stroke);
+		if (stroke.isCSV) {
+			renderSplineCurve(stroke);
+			renderCSVDots(stroke);
+		} else {
+			renderStroke(stroke);
+		}
 	}
 
 	if (currentStroke) {
@@ -815,37 +901,20 @@ function solveLeastSquares(A, N, cols, b) {
 }
 
 /**
- * Fit parametric polynomials x(t) and y(t) to stroke.samples using adaptive
- * degree selection.
+ * DEPRECATED — DO NOT USE FOR CSV STROKES.
  *
- * Algorithm
- * ─────────
- *   1. Choose maxDegree and RMSE threshold from stroke.isCSV.
- *   2. For degree d = 1, 2, …, maxFeasible (≤ maxDegree, ≤ samples.length−1):
- *        a. Build Vandermonde design matrix over {t_i}.
- *        b. Solve normal equations for x and y independently (least-squares).
- *        c. Compute 2-D RMSE on the samples using evaluatePolynomial / computeFitRMSE.
- *        d. Accept this degree and stop if RMSE ≤ threshold.
- *   3. If no degree met the threshold, keep the highest degree attempted
- *      (it is the best available fit).
- *   4. Store: stroke.parametricFit = { degree, ax, ay, rmse }
+ * This function performs global least-squares polynomial REGRESSION over the
+ * t-parameterised sample set. Regression minimises RMSE across ALL samples
+ * but does NOT guarantee the fitted curve passes through any individual point.
+ * In other words: for CSV input, x(t_i) ≠ x_i and y(t_i) ≠ y_i in general.
  *
- * Why this prevents over-fitting for hand-drawn strokes:
- *   A straight line will have near-zero RMSE at degree 1, so degree 1 is
- *   chosen immediately.  A gentle arc will pass the degree-2 threshold.
- *   Only genuinely complex curves reach degree 3.
+ * CSV input MUST use buildCatmullRomSpline instead, which is a piecewise cubic
+ * INTERPOLANT satisfying x(t_i) = x_i and y(t_i) = y_i for every knot exactly.
  *
- * Why this improves CSV accuracy:
- *   CSV data is exact; the RMSE threshold is very tight (0.005 world units).
- *   If a parabola can be captured by degree 2 within that tolerance it will
- *   be.  Multi-peak functions climb to degree 5 or 6 as needed.
+ * This function is retained only for potential use on hand-drawn strokes where
+ * approximate regression is acceptable. It is NOT wired into the CSV pipeline.
  *
- * Rules:
- *   • samples is NEVER mutated.
- *   • No smoothing, sorting, or external libraries.
- *   • Degenerate strokes receive a degree-1 zero fit.
- *
- * @param {object} stroke — mutated in-place: stroke.parametricFit is set.
+ * Invariant: "CSV rendering uses interpolation, never regression."
  */
 function fitParametricPolynomial(stroke) {
 	const samples = stroke.samples;
@@ -913,6 +982,188 @@ function fitParametricPolynomial(stroke) {
 	);
 }
 
+// ─── Step 3.1b: Centripetal Catmull-Rom Spline (replaces regression) ─────────
+
+const CR_ALPHA = 0.5; // 0 = uniform · 0.5 = centripetal · 1 = chordal
+
+/**
+ * Evaluate one Catmull-Rom segment via the Barry–Goldman nested-lerp algorithm.
+ * p0–p3 are control points; t0–t3 are their centripetal parameter values.
+ * t must lie in [t1, t2].
+ */
+function evalCatmullRomSeg(p0, p1, p2, p3, t0, t1, t2, t3, t) {
+	function lp(a, b, ta, tb, tc) {
+		const d = tb - ta;
+		if (Math.abs(d) < 1e-12) return { x: a.x, y: a.y };
+		const f = (tc - ta) / d;
+		return { x: a.x + f * (b.x - a.x), y: a.y + f * (b.y - a.y) };
+	}
+	const A1 = lp(p0, p1, t0, t1, t), A2 = lp(p1, p2, t1, t2, t), A3 = lp(p2, p3, t2, t3, t);
+	const B1 = lp(A1, A2, t0, t2, t), B2 = lp(A2, A3, t1, t3, t);
+	return lp(B1, B2, t1, t2, t);
+}
+
+/**
+ * Fit exact cubic polynomial coefficients [a0, a1, a2, a3] such that
+ *   a0 + a1·u + a2·u² + a3·u³ = vals[i]  at u = 0, 1/3, 2/3, 1.
+ * Delegates to the existing solveLeastSquares — exact (not approximate) for 4×4.
+ */
+function cubicCoeffsFrom4Samples(vals) {
+	const us = [0, 1 / 3, 2 / 3, 1];
+	const N = 4, cols = 4;
+	const A = new Float64Array(N * cols);
+	for (let i = 0; i < N; i++) {
+		let up = 1;
+		for (let j = 0; j < cols; j++) { A[i * cols + j] = up; up *= us[i]; }
+	}
+	return solveLeastSquares(A, N, cols, vals) || [0, 0, 0, 0];
+}
+
+/**
+ * Build a centripetal Catmull-Rom spline through the stroke's knots.
+ *
+ *   Drawn strokes → knots = stroke.normalizedPoints
+ *   CSV strokes   → knots = stroke.points (exact CSV coordinates, already y-inverted)
+ *
+ * Sets stroke.spline = {
+ *   controlPoints : [{x,y}, …],      // N knots the curve passes through exactly
+ *   tvals         : number[],         // centripetal t in [0,1] for each knot
+ *   segments      : [{
+ *     tStart, tEnd,                   // global-t range of this segment
+ *     ax [4], ay [4]                  // cubic coefficients in local u ∈ [0,1]
+ *   }]
+ * }
+ *
+ * Replaces fitParametricPolynomial.
+ */
+function buildCatmullRomSpline(stroke) {
+	// Choose source knots
+	const pts = stroke.isCSV
+		? stroke.points.filter(p => isFinite(p.x) && isFinite(p.y))
+		: (stroke.normalizedPoints || []);
+
+	if (pts.length === 0) { stroke.spline = null; return; }
+	if (pts.length === 1) {
+		stroke.spline = { controlPoints: pts, tvals: [0], segments: [] };
+		return;
+	}
+
+	// ── 1. Centripetal parameter values (knot spacing ∝ dist^0.5) ────────────
+	const tvals = new Float64Array(pts.length);
+	for (let i = 1; i < pts.length; i++) {
+		const dx = pts[i].x - pts[i - 1].x, dy = pts[i].y - pts[i - 1].y;
+		tvals[i] = tvals[i - 1] + Math.pow(dx * dx + dy * dy, CR_ALPHA / 2);
+	}
+	const tMax = tvals[pts.length - 1];
+	if (tMax > 1e-12) for (let i = 0; i < pts.length; i++) tvals[i] /= tMax;
+
+	// ── 2. Phantom endpoints (reflection across first/last segment) ───────────
+	const dt0 = tvals[1] - tvals[0] || 0.01;
+	const dtN = tvals[pts.length - 1] - tvals[pts.length - 2] || 0.01;
+	const ep0 = { x: 2 * pts[0].x - pts[1].x, y: 2 * pts[0].y - pts[1].y };
+	const epN = { x: 2 * pts[pts.length - 1].x - pts[pts.length - 2].x, y: 2 * pts[pts.length - 1].y - pts[pts.length - 2].y };
+
+	const extPts = [ep0, ...pts, epN];
+	const extT = [tvals[0] - dt0, ...Array.from(tvals), tvals[pts.length - 1] + dtN];
+
+	// ── 3. Build one exact cubic per knot-interval ────────────────────────────
+	const US = [0, 1 / 3, 2 / 3, 1];   // 4 sample points → exact cubic
+	const segments = [];
+
+	for (let i = 1; i < extPts.length - 2; i++) {
+		const p0 = extPts[i - 1], p1 = extPts[i], p2 = extPts[i + 1], p3 = extPts[i + 2];
+		const t0 = extT[i - 1], t1 = extT[i], t2 = extT[i + 1], t3 = extT[i + 2];
+		const span = t2 - t1;
+		if (span < 1e-12) continue;
+
+		const xs = US.map(u => evalCatmullRomSeg(p0, p1, p2, p3, t0, t1, t2, t3, t1 + u * span).x);
+		const ys = US.map(u => evalCatmullRomSeg(p0, p1, p2, p3, t0, t1, t2, t3, t1 + u * span).y);
+
+		segments.push({
+			tStart: t1, tEnd: t2,
+			ax: cubicCoeffsFrom4Samples(xs),
+			ay: cubicCoeffsFrom4Samples(ys),
+		});
+	}
+
+	stroke.spline = { controlPoints: pts, tvals: Array.from(tvals), segments };
+	console.log(
+		`[Draw2Function] Catmull-Rom (${stroke.isCSV ? 'CSV' : 'drawn'}):` +
+		` ${pts.length} knots → ${segments.length} cubic segments`
+	);
+}
+
+/**
+ * Verify the interpolation invariant for a CSV stroke:
+ *   For every knot i: ‖spline(t_i) − knot_i‖₂ < 1e-4 world units.
+ *
+ * Logs a console.error for each violated knot so the failure is immediately
+ * visible in DevTools. Logs a success summary when all knots pass.
+ *
+ * This must be called after buildCatmullRomSpline and is only meaningful for
+ * CSV strokes (drawn strokes use approximate rendering intentionally).
+ *
+ * Invariant: "CSV rendering uses interpolation, never regression."
+ *
+ * @param {object} stroke  A CSV stroke with stroke.spline already built.
+ */
+function assertSplineInterpolates(stroke) {
+	const spline = stroke.spline;
+	if (!spline || spline.segments.length === 0) {
+		console.warn('[Draw2Function] assertSplineInterpolates: no spline segments — skipping check.');
+		return;
+	}
+
+	const knots = spline.controlPoints;
+	const tvals = spline.tvals;
+	const TOL = 1e-4;  // world units — floating-point noise floor for cubic interpolation
+	let failures = 0;
+
+	for (let i = 0; i < knots.length; i++) {
+		const t = tvals[i];
+
+		// Locate the segment that owns this t value
+		let seg = spline.segments.find(s => t >= s.tStart - 1e-9 && t <= s.tEnd + 1e-9);
+		if (!seg) {
+			// Boundary knots fall outside all segments — use first or last segment
+			seg = t < 0.5 ? spline.segments[0] : spline.segments[spline.segments.length - 1];
+		}
+		if (!seg) continue;
+
+		// Map global t → local u ∈ [0, 1] within the segment
+		const span = seg.tEnd - seg.tStart;
+		const u = span > 1e-12 ? (t - seg.tStart) / span : 0;
+
+		// Evaluate the cubic at u
+		const cx = evaluatePolynomial(seg.ax, Math.max(0, Math.min(1, u)));
+		const cy = evaluatePolynomial(seg.ay, Math.max(0, Math.min(1, u)));
+
+		const err = Math.hypot(cx - knots[i].x, cy - knots[i].y);
+
+		if (err > TOL) {
+			console.error(
+				`[Draw2Function] INTERPOLATION INVARIANT VIOLATED at knot ${i}` +
+				` (t=${t.toFixed(4)}):` +
+				` expected (${knots[i].x.toFixed(5)}, ${knots[i].y.toFixed(5)})` +
+				` got (${cx.toFixed(5)}, ${cy.toFixed(5)})` +
+				` err=${err.toExponential(3)}`
+			);
+			failures++;
+		}
+	}
+
+	if (failures === 0) {
+		console.log(
+			`[Draw2Function] assertSplineInterpolates: ✓ all ${knots.length} knots satisfied` +
+			` (tol=${TOL}) — CSV rendering uses interpolation, never regression.`
+		);
+	} else {
+		console.error(
+			`[Draw2Function] assertSplineInterpolates: ${failures}/${knots.length} knots FAILED.` +
+			` Fitting method must be replaced with strict interpolation.`
+		);
+	}
+}
 
 // ─── Step 3.3: Curve Classification ───────────────────────────────────────────
 
@@ -1004,30 +1255,34 @@ function formatPolynomial(varName, coeffs) {
 	});
 	return out;
 }
-
 /**
- * Generate human-readable equation strings from stroke.parametricFit.
- * Stores them in stroke.equationStrings = { x, y }.
+ * Generate human-readable equation strings from stroke.spline.
+ * Displays the middle segment as a representative cubic x(u), y(u).
+ * Stores stroke.equationStrings = { x, y, note }.
  */
 function generateEquationStrings(stroke) {
-	const fit = stroke.parametricFit;
-	if (!fit) {
-		stroke.equationStrings = { x: 'x(t) = ?', y: 'y(t) = ?' };
+	const spline = stroke.spline;
+
+	if (!spline || spline.segments.length === 0) {
+		stroke.equationStrings = null;
 		return;
 	}
 
-	// Check if stroke is effectively empty (zero-length / single tap)
-	const allZero = fit.ax.every(a => Math.abs(a) < 1e-6) &&
-		fit.ay.every(b => Math.abs(b) < 1e-6);
-	if (allZero) {
-		stroke.equationStrings = null; // mark invalid
-		return;
-	}
+	// Pick the middle segment as the representative cubic
+	const midIdx = Math.floor(spline.segments.length / 2);
+	const seg = spline.segments[midIdx];
 
-	const ay = fit.ay.map(c => -c);
+	// Flip y: world +y is screen-down; math convention is +y up
+	const ayFlipped = seg.ay.map(c => -c);
+
+	const note = spline.segments.length === 1
+		? 'u \u2208 [0, 1]'
+		: `seg ${midIdx + 1}\u202f/\u202f${spline.segments.length}  \u00b7  u \u2208 [0, 1]`;
+
 	stroke.equationStrings = {
-		x: formatPolynomial('x(t)', fit.ax),
-		y: formatPolynomial('y(t)', ay),
+		x: formatPolynomial('x(u)', seg.ax),
+		y: formatPolynomial('y(u)', ayFlipped),
+		note,
 	};
 }
 
@@ -1072,6 +1327,15 @@ function renderEquationPanel() {
 		yLine.className = 'eq-line';
 		yLine.textContent = stroke.equationStrings.y;
 		body.appendChild(yLine);
+
+		if (stroke.equationStrings.note) {
+			const noteLine = document.createElement('div');
+			noteLine.className = 'eq-line';
+			noteLine.style.color = 'var(--text-muted)';
+			noteLine.style.fontSize = '0.78rem';
+			noteLine.textContent = stroke.equationStrings.note;
+			body.appendChild(noteLine);
+		}
 
 		card.appendChild(body);
 		equationList.appendChild(card);
@@ -1243,7 +1507,7 @@ function erasePartialAt(sx, sy) {
 			// Re-run the full geometry pipeline for potentially new segments
 			normalizeStroke(stroke);
 			resampleStroke(stroke);
-			fitParametricPolynomial(stroke);
+			buildCatmullRomSpline(stroke);
 			classifyCurve(stroke);                   // Step 3.3: curve classification
 			generateEquationStrings(stroke);
 		});
@@ -1430,7 +1694,7 @@ canvas.addEventListener('pointerup', (e) => {
 
 			normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
 			resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
-			fitParametricPolynomial(currentStroke);   // Step 3.1: adaptive parametric fit
+			buildCatmullRomSpline(currentStroke);     // Step 3.1: centripetal Catmull-Rom spline
 			classifyCurve(currentStroke);             // Step 3.3: curve classification
 			generateEquationStrings(currentStroke);   // Step 3.2: format equation strings
 			strokes.push(currentStroke);
@@ -1677,9 +1941,10 @@ if (csvUploadBtn && csvFileInput) {
 			// isCSV: true instructs fitParametricPolynomial to use the tighter
 			// RMSE threshold and higher degree cap appropriate for exact data.
 			const csvStroke = { color: activeColor, width: brushWidth, points: points, isCSV: true };
-			normalizeStroke(csvStroke);   // Step 2.1: filter non-finite points
-			buildCSVSamples(csvStroke);   // Step 2.3: exact CSV points with arc-length t — NOT resampled
-			fitParametricPolynomial(csvStroke);
+			normalizeStroke(csvStroke);          // Step 2.1: filter non-finite points
+			buildCSVSamples(csvStroke);          // Step 2.3: exact CSV points — NOT resampled
+			buildCatmullRomSpline(csvStroke);    // Interpolating spline through every knot
+			assertSplineInterpolates(csvStroke); // Lock invariant: curve must pass through all points
 			classifyCurve(csvStroke);
 			generateEquationStrings(csvStroke);
 			strokes.push(csvStroke);
