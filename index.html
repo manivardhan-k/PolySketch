@@ -34,7 +34,15 @@
             <p>Draw on the canvas<br>to generate equations</p>
           </div>
         </div>
-      </aside>
+      <div id="add-fn-bar">
+        <button id="add-fn-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          Add function
+        </button>
+      </div>
+    </aside>
 
       <div id="pane-resizer" title="Drag to resize"></div>
       <button id="toggle-left-pane" aria-label="Toggle equations pane" title="Toggle Sidebar">
@@ -176,6 +184,16 @@
           </button>
           <input type="file" id="csv-file-input" accept=".csv" style="display: none;" />
 
+          <button id="export-csv-btn" class="tool-btn" title="Export last stroke as CSV" aria-label="Export CSV">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            Export
+          </button>
+
           <button id="undo-btn" class="tool-btn" title="Undo last stroke (Ctrl+Z)" aria-label="Undo">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
               stroke-linecap="round" stroke-linejoin="round">
@@ -200,10 +218,26 @@
       <div id="canvas-wrapper">
         <canvas id="drawing-canvas"></canvas>
         <div id="canvas-hint">Click and drag to draw</div>
+        <div id="plot-bar">
+          <span id="plot-bar-prefix">f =</span>
+          <input id="plot-input" type="text" placeholder="y = x^2   or   x = y^2 - 1" spellcheck="false" autocomplete="off" />
+          <button id="plot-btn" title="Plot (Enter)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 12 20 22 4 22 4 12"/><polyline points="22 7 12 2 2 7"/><line x1="12" y1="2" x2="12" y2="22"/>
+            </svg>
+            Plot
+          </button>
+          <button id="plot-close-btn" title="Close">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div id="status-bar">
         <span id="stroke-count">0 strokes</span>
+        <span id="segment-display"></span>
         <span id="zoom-display">100%</span>
         <span id="coords-display"></span>
       </div>

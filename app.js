@@ -46,6 +46,11 @@ let panOffsetStart = null; // { x, y } xOffset/yOffset at pan start
 // Pinch tracking
 let activePointers = new Map(); // pointerId → {x,y}
 let lastPinchDist = 0;
+let lastPinchMid = null;
+let hoveredSegment = null; // { stroke, seg, si, segCount, t } | null
+let hoveredStrokeIndex = null; // index into strokes[], driven by eq card hover
+let continuationTarget = null; // { strokeIdx, end: 'first'|'last', point: {x,y} } | null
+let editingStrokeIndex = null; // index of stroke being edited via double-click
 
 // ─── DOM References ──────────────────────────────────────────────────────────
 
@@ -59,6 +64,7 @@ const undoBtn = document.getElementById('undo-btn');
 const clearBtn = document.getElementById('clear-btn');
 const strokeCount = document.getElementById('stroke-count');
 const coordsDisplay = document.getElementById('coords-display');
+const segmentDisplay = document.getElementById('segment-display');
 const zoomDisplay = document.getElementById('zoom-display');
 const canvasHint = document.getElementById('canvas-hint');
 
@@ -81,6 +87,11 @@ const erasePartialBtn = document.getElementById('erase-partial');
 
 const csvUploadBtn = document.getElementById('csv-upload-btn');
 const csvFileInput = document.getElementById('csv-file-input');
+
+const plotBar = document.getElementById('plot-bar');
+const plotInput = document.getElementById('plot-input');
+const plotBtn = document.getElementById('plot-btn');
+const plotCloseBtn = document.getElementById('plot-close-btn');
 
 // ─── Canvas Sizing ───────────────────────────────────────────────────────────
 
@@ -462,6 +473,86 @@ function renderCSVDots(stroke) {
 }
 
 /**
+ * Render a snapped stroke using its exact mathematical points.
+ * Drawn as a clean solid line in the stroke's color.
+ */
+function renderSnappedStroke(stroke) {
+	const pts = stroke.snappedPoints;
+	if (!pts || pts.length < 2) return;
+
+	ctx.save();
+	ctx.translate(xOffset, yOffset);
+	ctx.scale(scale, scale);
+	ctx.strokeStyle = stroke.color;
+	ctx.lineWidth = stroke.width / scale;
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
+	ctx.setLineDash([]);
+
+	ctx.beginPath();
+	ctx.moveTo(pts[0].x, pts[0].y);
+	for (let i = 1; i < pts.length; i++) {
+		ctx.lineTo(pts[i].x, pts[i].y);
+	}
+	ctx.stroke();
+	ctx.restore();
+}
+
+/**
+ * Draw open endpoint indicators for all non-closed strokes.
+ * Only shown in draw mode.
+ */
+function renderEndpointIndicators() {
+	if (mode !== 'draw') return;
+
+	ctx.save();
+	ctx.translate(xOffset, yOffset);
+	ctx.scale(scale, scale);
+
+	const r = 5 / scale;
+	const rInner = 2.5 / scale;
+
+	for (const stroke of strokes) {
+		if (stroke.curveType === 'closed') continue;
+		const pts = (stroke.snapped && stroke.snappedPoints && stroke.snappedPoints.length > 0)
+			? stroke.snappedPoints
+			: stroke.points;
+		if (!pts || pts.length < 1) continue;
+
+		const endpoints = [pts[0], pts[pts.length - 1]];
+		// Only show one dot if stroke is a single point
+		const unique = pts.length === 1 ? [pts[0]] : endpoints;
+
+		for (const p of unique) {
+			// Outer ring
+			ctx.beginPath();
+			ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+			ctx.strokeStyle = stroke.color;
+			ctx.lineWidth = 1.5 / scale;
+			ctx.stroke();
+
+			// Inner filled dot
+			ctx.beginPath();
+			ctx.arc(p.x, p.y, rInner, 0, Math.PI * 2);
+			ctx.fillStyle = stroke.color;
+			ctx.fill();
+		}
+	}
+
+	// Highlight the active continuation target
+	if (continuationTarget) {
+		const p = continuationTarget.point;
+		ctx.beginPath();
+		ctx.arc(p.x, p.y, r * 1.8, 0, Math.PI * 2);
+		ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+		ctx.lineWidth = 1.5 / scale;
+		ctx.stroke();
+	}
+
+	ctx.restore();
+}
+
+/**
  * Clear and redraw everything in the correct order:
  * 1. Dynamic grid  2. Axes & labels  3. Strokes
  *
@@ -476,7 +567,9 @@ function redraw() {
 	drawAxes();
 
 	for (const stroke of strokes) {
-		if (stroke.isCSV) {
+		if (stroke.snapped && stroke.snappedPoints) {
+			renderSnappedStroke(stroke);
+		} else if (stroke.isCSV) {
 			renderSplineCurve(stroke);
 			renderCSVDots(stroke);
 		} else {
@@ -484,9 +577,73 @@ function redraw() {
 		}
 	}
 
+	// Highlight stroke hovered via eq card — thin white shadow offset
+	if (hoveredStrokeIndex !== null && strokes[hoveredStrokeIndex]) {
+		const stroke = strokes[hoveredStrokeIndex];
+
+		ctx.save();
+		ctx.translate(xOffset + 2, yOffset + 2); // offset = shadow direction
+		ctx.scale(scale, scale);
+		ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+		ctx.lineWidth = stroke.width / scale;
+		ctx.shadowColor = 'rgba(255,255,255,0.55)';
+		ctx.shadowBlur = 6;
+		ctx.lineCap = 'round';
+		ctx.lineJoin = 'round';
+		ctx.setLineDash([]);
+
+		if (stroke.snapped && stroke.snappedPoints) {
+			ctx.beginPath();
+			stroke.snappedPoints.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
+			ctx.stroke();
+		} else if (stroke.isCSV && stroke.spline) {
+			ctx.beginPath();
+			let first = true;
+			for (const seg of stroke.spline.segments) {
+				for (let i = 0; i <= 60; i++) {
+					const u = i / 60;
+					const x = evaluatePolynomial(seg.ax, u);
+					const y = evaluatePolynomial(seg.ay, u);
+					first ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+					first = false;
+				}
+			}
+			ctx.stroke();
+		} else if (stroke.points.length >= 2) {
+			ctx.beginPath();
+			ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+			stroke.points.forEach(p => ctx.lineTo(p.x, p.y));
+			ctx.stroke();
+		}
+
+		ctx.restore();
+	}
+
+	// Highlight hovered segment on top
+	if (hoveredSegment) {
+		const seg = hoveredSegment.seg;
+		ctx.save();
+		ctx.translate(xOffset, yOffset);
+		ctx.scale(scale, scale);
+		ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+		ctx.lineWidth = 3 / scale;
+		ctx.setLineDash([4 / scale, 3 / scale]);
+		ctx.beginPath();
+		for (let i = 0; i <= 60; i++) {
+			const u = i / 60;
+			const x = evaluatePolynomial(seg.ax, u);
+			const y = evaluatePolynomial(seg.ay, u);
+			i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+		}
+		ctx.stroke();
+		ctx.restore();
+	}
+
 	if (currentStroke) {
 		renderStroke(currentStroke);
 	}
+
+	renderEndpointIndicators();
 }
 
 // ─── Stroke Management ────────────────────────────────────────────────────────
@@ -1094,6 +1251,623 @@ function buildCatmullRomSpline(stroke) {
 }
 
 /**
+ * Sample ~80 evenly-spaced world points from a stroke's spline.
+ * Falls back to stroke.points if no spline exists.
+ * Used by the explicit form recognizer — zoom/pan independent.
+ *
+ * @param {object} stroke
+ * @returns {{x:number, y:number}[]}
+ */
+function getWorldPoints(stroke) {
+	const TARGET = 80;
+	const spline = stroke.spline;
+
+	if (!spline || spline.segments.length === 0) {
+		return stroke.points.filter(p => isFinite(p.x) && isFinite(p.y));
+	}
+
+	const pts = [];
+	const totalSegs = spline.segments.length;
+	const stepsPerSeg = Math.max(4, Math.ceil(TARGET / totalSegs));
+
+	for (const seg of spline.segments) {
+		for (let i = 0; i <= stepsPerSeg; i++) {
+			const u = i / stepsPerSeg;
+			pts.push({
+				x: evaluatePolynomial(seg.ax, u),
+				y: evaluatePolynomial(seg.ay, u),
+			});
+		}
+	}
+	return pts;
+}
+
+/** Format a number for explicit equation display: up to 3 sig figs, no trailing zeros. */
+function fmtN(v) {
+	if (Math.abs(v) < 0.001) return '0';
+	return parseFloat(v.toFixed(3)).toString();
+}
+
+/**
+ * Convert a rendered equation string back to a typable form.
+ * Reverses formatPolynomial's unicode substitutions.
+ * e.g. "y = 2·t² − 1.5·t + 0.3" → "y = 2*x^2 - 1.5*x + 0.3"
+ */
+function eqToTypable(eq, orientation) {
+	if (!eq) return '';
+	const indep = orientation === 'yx' ? 'y' : 'x';
+	return eq
+		.replace(/\u00b7/g, '*')          // · → *
+		.replace(/\u2212/g, '-')          // − → -
+		.replace(/\u00b2/g, '^2')         // ² → ^2
+		.replace(/\u00b3/g, '^3')         // ³ → ^3
+		.replace(/\u2074/g, '^4')         // ⁴ → ^4
+		.replace(/\u2075/g, '^5')         // ⁵ → ^5
+		.replace(/\u2076/g, '^6')         // ⁶ → ^6
+		.replace(/\*t/g, '*' + indep)     // *t → *x or *y
+		.replace(/\bt\b/g, indep)         // standalone t → x or y
+		.replace(/x\(u\)|y\(u\)/g, '')    // strip parametric labels
+		.trim();
+}
+
+/**
+ * Parse a user-entered function string into a callable.
+ *
+ * Accepts:
+ *   y = <expr in x>   →  { orientation: 'xy', fn: x => number }
+ *   x = <expr in y>   →  { orientation: 'yx', fn: y => number }
+ *
+ * Supported syntax: +, -, *, /, ^, (), sin, cos, tan, sqrt, abs, pi, e
+ * Returns null if parsing fails.
+ */
+function parseExpressionInput(raw) {
+	const str = raw.trim();
+
+	let orientation, exprStr;
+
+	const yMatch = str.match(/^y\s*=\s*(.+)$/i);
+	const xMatch = str.match(/^x\s*=\s*(.+)$/i);
+
+	if (yMatch) {
+		orientation = 'xy';
+		exprStr = yMatch[1];
+	} else if (xMatch) {
+		orientation = 'yx';
+		exprStr = xMatch[1];
+	} else {
+		// No lhs= prefix — assume y = expr
+		orientation = 'xy';
+		exprStr = str;
+	}
+
+	// Normalize: ^ → **, math constants, functions
+	let e = exprStr
+		.replace(/\^/g, '**')
+		.replace(/\bpi\b/gi, '(' + Math.PI + ')')
+		.replace(/\be\b/g, '(' + Math.E + ')')
+		.replace(/\bsin\b/g, 'Math.sin')
+		.replace(/\bcos\b/g, 'Math.cos')
+		.replace(/\btan\b/g, 'Math.tan')
+		.replace(/\bsqrt\b/g, 'Math.sqrt')
+		.replace(/\babs\b/g, 'Math.abs')
+		.replace(/\blog\b/g, 'Math.log10')
+		.replace(/\bln\b/g, 'Math.log');
+
+	// Implicit multiplication: 2x → 2*x, 2( → 2*(, )x → )*x
+	e = e
+		.replace(/(\d)(x|y)/g, '$1*$2')
+		.replace(/(\d)\(/g, '$1*(')
+		.replace(/\)(x|y|\d)/g, ')*$1');
+
+	const varName = orientation === 'xy' ? 'x' : 'y';
+
+	try {
+		// eslint-disable-next-line no-new-func
+		const fn = new Function(varName, `"use strict"; try { return (${e}); } catch(e) { return NaN; }`);
+		// Smoke test
+		const test = fn(1);
+		if (typeof test !== 'number') return null;
+		return { orientation, fn };
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Sample a parsed function over the current visible world range
+ * and build a stroke object ready for the pipeline.
+ * Returns the stroke or null if sampling produced no valid points.
+ */
+function buildPlottedStroke(parsed, color, width) {
+	const W = cssW();
+	const H = cssH();
+	const SAMPLES = 400;
+
+	const points = [];
+
+	if (parsed.orientation === 'xy') {
+		const xMin = screenToWorld(0, 0).x;
+		const xMax = screenToWorld(W, 0).x;
+		for (let i = 0; i <= SAMPLES; i++) {
+			const x = xMin + (i / SAMPLES) * (xMax - xMin);
+			const yMath = parsed.fn(x);          // math convention: +y = up
+			if (!isFinite(yMath)) continue;
+			const y = -yMath;                    // world convention: +y = down
+			const sy = worldToScreen(x, y).y;
+			if (sy < -H * 2 || sy > H * 3) continue;
+			points.push({ x, y });
+		}
+	} else {
+		// x = f(y): visible world y range, but fn expects math-convention y
+		const yWorldMin = screenToWorld(0, H).y;  // bottom of screen = most negative world y
+		const yWorldMax = screenToWorld(0, 0).y;  // top of screen = most positive world y
+		for (let i = 0; i <= SAMPLES; i++) {
+			const yWorld = yWorldMin + (i / SAMPLES) * (yWorldMax - yWorldMin);
+			const yMath = -yWorld;               // convert world→math for fn input
+			const x = parsed.fn(yMath);
+			if (!isFinite(x)) continue;
+			const sx = worldToScreen(x, yWorld).x;
+			if (sx < -W * 2 || sx > W * 3) continue;
+			points.push({ x, y: yWorld });
+		}
+	}
+
+	if (points.length < 2) return null;
+
+	return {
+		color: color || activeColor,
+		width: width || brushWidth,
+		points,
+		isPlotted: true,
+		plottedExpr: plotInput.value.trim(),  // display form (rendered on card)
+		plottedRaw: plotInput.value.trim(),   // typable form (prefilled on edit)
+	};
+}
+
+/**
+ * Run the full pipeline on a plotted stroke and push to strokes[].
+ * If editingStrokeIndex is set, replaces that stroke instead.
+ */
+function commitPlottedStroke(stroke) {
+	normalizeStroke(stroke);
+	resampleStroke(stroke);
+	buildCatmullRomSpline(stroke);
+	classifyCurve(stroke);
+	recognizeExplicitForm(stroke);
+	// Override explicitForm with the user's own expression for display
+	stroke.explicitForm = { type: 'plotted', eq: stroke.plottedExpr, rmse: 0, raw: stroke.plottedRaw };
+	buildSnappedPoints(stroke);
+	// Ensure equationStrings is set so renderEquationPanel builds a card
+	stroke.equationStrings = {
+		explicit: stroke.plottedExpr,
+		x: null,
+		y: null,
+		note: '',
+	};
+
+	if (editingStrokeIndex !== null && strokes[editingStrokeIndex]) {
+		strokes[editingStrokeIndex] = stroke;
+	} else {
+		strokes.push(stroke);
+		editingStrokeIndex = strokes.length - 1;
+	}
+
+	updateStrokeCount();
+	renderEquationPanel();
+	redraw();
+}
+
+// ── Plot bar open/close ──────────────────────────────────────────────────────
+
+function openPlotBar(prefillExpr, strokeIdx) {
+	editingStrokeIndex = strokeIdx !== undefined ? strokeIdx : null;
+	plotInput.value = prefillExpr || '';
+	plotBar.classList.remove('hidden');
+	plotInput.focus();
+	plotInput.select();
+}
+
+function closePlotBar() {
+	plotBar.classList.add('hidden');
+	plotInput.value = '';
+	editingStrokeIndex = null;
+	// Remove editing highlight from all cards
+	document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+}
+
+function tryPlot() {
+	const raw = plotInput.value.trim();
+	if (!raw) return;
+
+	const parsed = parseExpressionInput(raw);
+	if (!parsed) {
+		plotInput.style.color = 'var(--danger)';
+		setTimeout(() => { plotInput.style.color = ''; }, 800);
+		return;
+	}
+
+	// Preserve color/width of stroke being edited
+	let color = activeColor, width = brushWidth;
+	if (editingStrokeIndex !== null && strokes[editingStrokeIndex]) {
+		color = strokes[editingStrokeIndex].color;
+		width = strokes[editingStrokeIndex].width;
+	}
+
+	const stroke = buildPlottedStroke(parsed, color, width);
+	if (!stroke) {
+		plotInput.style.color = 'var(--danger)';
+		setTimeout(() => { plotInput.style.color = ''; }, 800);
+		return;
+	}
+
+	commitPlottedStroke(stroke);
+}
+
+plotBtn.addEventListener('click', tryPlot);
+
+plotInput.addEventListener('keydown', (e) => {
+	if (e.key === 'Enter') { e.preventDefault(); tryPlot(); }
+	if (e.key === 'Escape') { closePlotBar(); }
+});
+
+plotCloseBtn.addEventListener('click', closePlotBar);
+
+// Open plot bar with keyboard shortcut 'P'
+document.addEventListener('keydown', (e) => {
+	if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+	if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'p') {
+		e.preventDefault();
+		if (plotBar.classList.contains('hidden')) openPlotBar();
+		else closePlotBar();
+	}
+});
+
+/**
+ * Attempt to classify a stroke into a named explicit mathematical form.
+ * Sets stroke.explicitForm = { type, eq, rmse } or null.
+ *
+ * Recognition order (simplest first):
+ *   horizontal line → vertical line → line → circle → ellipse
+ *   → parabola → cubic → parametric fallback
+ *
+ * Steps B, C, D will fill in the sub-functions called here.
+ *
+ * @param {object} stroke
+ */
+function recognizeExplicitForm(stroke) {
+	stroke.explicitForm = null; // reset
+
+	const pts = getWorldPoints(stroke);
+	if (pts.length < 3) return;
+
+	// ── Step B: Line detection ────────────────────────────────────────────────
+	// Fit y = mx + b via least squares on world points.
+	// Sub-cases: near-zero slope → horizontal, near-infinite slope → vertical.
+	{
+		const n = pts.length;
+		let sumX = 0, sumY = 0, sumXX = 0, sumXY = 0;
+		for (const p of pts) { sumX += p.x; sumY += p.y; sumXX += p.x * p.x; sumXY += p.x * p.y; }
+		const denom = n * sumXX - sumX * sumX;
+
+		// Vertical line: x-range nearly zero → fit x = c instead
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+		const yMin = Math.min(...pts.map(p => p.y));
+		const yMax = Math.max(...pts.map(p => p.y));
+		const xRange = xMax - xMin;
+		const yRange = yMax - yMin;
+
+		if (xRange < 0.15 * yRange) {
+			// Vertical line x = c
+			const c = pts.reduce((s, p) => s + p.x, 0) / n;
+			const rmse = Math.sqrt(pts.reduce((s, p) => s + (p.x - c) ** 2, 0) / n);
+			if (rmse < 0.15) {
+				stroke.explicitForm = {
+					type: 'vertical',
+					eq: `x = ${fmtN(c)}`,
+					rmse,
+				};
+				return;
+			}
+		}
+
+		if (Math.abs(denom) > 1e-10) {
+			const m = (n * sumXY - sumX * sumY) / denom;
+			const b = (sumY - m * sumX) / n;
+
+			// RMSE of y = mx + b
+			const rmse = Math.sqrt(pts.reduce((s, p) => s + (p.y - (m * p.x + b)) ** 2, 0) / n);
+
+			if (rmse < 0.15) {
+				// Horizontal line: slope nearly zero
+				if (Math.abs(m) < 0.05) {
+					const c = sumY / n;
+					// Y is negated for math convention in display
+					stroke.explicitForm = {
+						type: 'horizontal',
+						eq: `y = ${fmtN(-c)}`,
+						rmse,
+					};
+					return;
+				}
+				// General line y = mx + b (negate y-terms for math convention)
+				const mDisp = -m;
+				const bDisp = -b;
+				let eq = `y = ${fmtN(mDisp)}·x`;
+				if (Math.abs(bDisp) >= 0.001) eq += ` ${bDisp >= 0 ? '+' : '−'} ${fmtN(Math.abs(bDisp))}`;
+				stroke.explicitForm = {
+					type: 'line',
+					eq,
+					rmse,
+				};
+				return;
+			}
+		}
+	}
+
+	// ── Step C: Circle & Ellipse detection ───────────────────────────────────
+	// Only runs for closed loops. Uses bounding box geometry — no fitting needed.
+	if (stroke.curveType === 'closed') {
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+		const yMin = Math.min(...pts.map(p => p.y));
+		const yMax = Math.max(...pts.map(p => p.y));
+
+		const h = (xMin + xMax) / 2;
+		const k = (yMin + yMax) / 2;
+		const a = (xMax - xMin) / 2; // x semi-axis
+		const b = (yMax - yMin) / 2; // y semi-axis
+
+		if (a > 0.1 && b > 0.1) {
+			// Verify points actually lie near the ellipse boundary
+			const rmse = Math.sqrt(
+				pts.reduce((s, p) => {
+					const ex = (p.x - h) / a;
+					const ey = (p.y - k) / b;
+					return s + (ex * ex + ey * ey - 1) ** 2;
+				}, 0) / pts.length
+			);
+
+			if (rmse < 0.12) {
+				const hD = fmtN(h);
+				const kD = fmtN(-k); // negate for math convention
+
+				if (Math.abs(a - b) / Math.max(a, b) < 0.15) {
+					// Circle
+					const r = fmtN((a + b) / 2);
+					const hPart = h >= 0 ? `(x − ${hD})` : `(x + ${fmtN(Math.abs(h))})`;
+					const kPart = parseFloat(kD) >= 0 ? `(y − ${kD})` : `(y + ${fmtN(Math.abs(parseFloat(kD)))})`;
+					stroke.explicitForm = {
+						type: 'circle',
+						eq: `${hPart}² + ${kPart}² = ${fmtN((a + b) ** 2 / 4)}`,
+						rmse,
+					};
+				} else {
+					// Ellipse
+					const aD = fmtN(a);
+					const bD = fmtN(b);
+					const hPart = h >= 0 ? `(x − ${hD})` : `(x + ${fmtN(Math.abs(h))})`;
+					const kPart = parseFloat(kD) >= 0 ? `(y − ${kD})` : `(y + ${fmtN(Math.abs(parseFloat(kD)))})`;
+					stroke.explicitForm = {
+						type: 'ellipse',
+						eq: `${hPart}²/${fmtN(a * a)} + ${kPart}²/${fmtN(b * b)} = 1`,
+						rmse,
+					};
+				}
+				return;
+			}
+		}
+	}
+
+	// ── Step D: Polynomial explicit fit ──────────────────────────────────────
+	// Only runs for function-type strokes (monotonic enough in x or y).
+	// Tries y=f(x) and x=f(y) orientations, picks whichever fits better.
+	// Degrees 1→3; accepts lowest degree under RMSE threshold.
+	if (stroke.curveType === 'function' || stroke.curveType === 'parametric') {
+		const POLY_THRESHOLD = 0.12;
+
+		// Helper: fit y = poly(x) or x = poly(y) for given orientation
+		// orientation 'xy': independent=x, dependent=y
+		// orientation 'yx': independent=y, dependent=x
+		function tryPolyFit(orientation) {
+			const independent = pts.map(p => orientation === 'xy' ? p.x : p.y);
+			const dependent = pts.map(p => orientation === 'xy' ? p.y : p.x);
+			const n = pts.length;
+			let bestFit = null;
+
+			for (let deg = 1; deg <= 3; deg++) {
+				const cols = deg + 1;
+				const A = new Float64Array(n * cols);
+				for (let i = 0; i < n; i++) {
+					let v = 1;
+					for (let j = 0; j < cols; j++) { A[i * cols + j] = v; v *= independent[i]; }
+				}
+				const coeffs = solveLeastSquares(A, n, cols, dependent);
+				if (!coeffs) continue;
+
+				const rmse = Math.sqrt(
+					dependent.reduce((s, d, i) => {
+						const pred = evaluatePolynomial(coeffs, independent[i]);
+						return s + (pred - d) ** 2;
+					}, 0) / n
+				);
+
+				bestFit = { deg, coeffs, rmse };
+				if (rmse <= POLY_THRESHOLD) break;
+			}
+			return bestFit;
+		}
+
+		const fitXY = tryPolyFit('xy'); // y = f(x)
+		const fitYX = tryPolyFit('yx'); // x = f(y)
+
+		// Pick the better-fitting orientation
+		const fit = (!fitYX || fitXY.rmse <= fitYX.rmse) ? { ...fitXY, orientation: 'xy' }
+			: { ...fitYX, orientation: 'yx' };
+
+		if (fit && fit.rmse <= POLY_THRESHOLD) {
+			// Build display equation with y-negation for math convention
+			// For xy: coeffs are in world y (screen-down), negate all terms
+			// For yx: independent axis is world y (negate input), dependent is x (no negate)
+			const coeffs = fit.coeffs;
+			const deg = fit.deg;
+			const SUP = ['', '', '\u00b2', '\u00b3'];
+
+			function buildPolyEq(depVar, indepVar, cs, negateCoeffs, negateInput) {
+				// negateCoeffs: flip sign of all coefficients (y-axis inversion)
+				// negateInput:  odd-power terms flip sign when input is negated
+				const display = cs.map((c, i) => negateCoeffs ? -c : c).map((c, i) => {
+					// if negateInput and i is odd, flip sign again ((-y)^odd = -(y^odd))
+					return (negateInput && i % 2 === 1) ? -c : c;
+				});
+
+				const terms = [];
+				for (let i = deg; i >= 0; i--) {
+					const c = display[i];
+					if (Math.abs(c) < 0.001 && i > 0) continue;
+					const abs = Math.abs(c);
+					const sign = c < 0 ? '\u2212' : '+';
+					const num = fmtN(abs);
+					let term;
+					if (i === 0) term = num;
+					else if (i === 1) term = `${num}\u00b7${indepVar}`;
+					else term = `${num}\u00b7${indepVar}${SUP[i]}`;
+					terms.push({ sign, term, first: terms.length === 0 });
+				}
+
+				let eq = `${depVar} = `;
+				terms.forEach(({ sign, term, first }) => {
+					eq += first ? (sign === '\u2212' ? '\u2212' : '') + term : ` ${sign} ${term}`;
+				});
+				return eq;
+			}
+
+			let eq, type;
+			if (fit.orientation === 'xy') {
+				// dependent = world-y, negate for math convention; input = x, no negate
+				const typeNames = ['line', 'parabola', 'cubic'];
+				type = typeNames[deg - 1];
+				eq = buildPolyEq('y', 'x', coeffs, true, false);
+			} else {
+				// dependent = world-x, no negate; input = world-y, negate for math convention
+				const typeNames = ['line', 'parabola-x', 'cubic-x'];
+				type = typeNames[deg - 1];
+				eq = buildPolyEq('x', 'y', coeffs, false, true);
+			}
+
+			// Don't double-report lines already caught by Step B
+			if (deg > 1 || !stroke.explicitForm) {
+				stroke.explicitForm = { type, eq, rmse: fit.rmse };
+				return;
+			}
+		}
+	}
+
+	// Parametric fallback — explicitForm stays null
+}
+
+// ── Step 4.3: Snapped point generation ────────────────────────────────────────────
+
+/**
+ * Given a stroke with explicitForm, generate stroke.snappedPoints —
+ * a clean array of {x, y} world-space points sampled from the exact
+ * mathematical curve. Sets stroke.snapped = true.
+ * Does nothing if no explicitForm exists.
+ */
+function buildSnappedPoints(stroke) {
+	if (!stroke.explicitForm) return;
+
+	const pts = getWorldPoints(stroke);
+	if (!pts || pts.length < 2) return;
+
+	const SAMPLES = 200;
+	const type = stroke.explicitForm.type;
+	const snapped = [];
+
+	if (type === 'horizontal') {
+		// y = c  — horizontal line spanning x range
+		const c = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+		for (let i = 0; i <= SAMPLES; i++) {
+			const x = xMin + (i / SAMPLES) * (xMax - xMin);
+			snapped.push({ x, y: c });
+		}
+
+	} else if (type === 'vertical') {
+		// x = c  — vertical line spanning y range
+		const c = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+		const yMin = Math.min(...pts.map(p => p.y));
+		const yMax = Math.max(...pts.map(p => p.y));
+		for (let i = 0; i <= SAMPLES; i++) {
+			const y = yMin + (i / SAMPLES) * (yMax - yMin);
+			snapped.push({ x: c, y });
+		}
+
+	} else if (type === 'line' || type === 'parabola' || type === 'cubic') {
+		// y = f(x) — sample over x range
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+		const deg = type === 'line' ? 1 : type === 'parabola' ? 2 : 3;
+		const coeffs = refitPoly(pts, 'xy', deg);
+		if (!coeffs) return;
+		for (let i = 0; i <= SAMPLES; i++) {
+			const x = xMin + (i / SAMPLES) * (xMax - xMin);
+			snapped.push({ x, y: evaluatePolynomial(coeffs, x) });
+		}
+
+	} else if (type === 'parabola-x' || type === 'cubic-x') {
+		// x = f(y) — sample over y range
+		const yMin = Math.min(...pts.map(p => p.y));
+		const yMax = Math.max(...pts.map(p => p.y));
+		const deg = type === 'parabola-x' ? 2 : 3;
+		const coeffs = refitPoly(pts, 'yx', deg);
+		if (!coeffs) return;
+		for (let i = 0; i <= SAMPLES; i++) {
+			const y = yMin + (i / SAMPLES) * (yMax - yMin);
+			snapped.push({ x: evaluatePolynomial(coeffs, y), y });
+		}
+
+	} else if (type === 'circle' || type === 'ellipse') {
+		// Parametric ellipse from bounding box
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+		const yMin = Math.min(...pts.map(p => p.y));
+		const yMax = Math.max(...pts.map(p => p.y));
+		const h = (xMin + xMax) / 2;
+		const k = (yMin + yMax) / 2;
+		const a = (xMax - xMin) / 2;
+		const b = (yMax - yMin) / 2;
+		for (let i = 0; i <= SAMPLES; i++) {
+			const angle = (i / SAMPLES) * Math.PI * 2;
+			snapped.push({ x: h + a * Math.cos(angle), y: k + b * Math.sin(angle) });
+		}
+	}
+
+	if (snapped.length > 0) {
+		stroke.snappedPoints = snapped;
+		stroke.snapped = true;
+	}
+}
+
+/**
+ * Re-fit a polynomial in world space (no display negation).
+ * Returns raw coefficients for use in buildSnappedPoints.
+ */
+function refitPoly(pts, orientation, deg) {
+	const independent = pts.map(p => orientation === 'xy' ? p.x : p.y);
+	const dependent = pts.map(p => orientation === 'xy' ? p.y : p.x);
+	const n = pts.length;
+	const cols = deg + 1;
+	const A = new Float64Array(n * cols);
+	for (let i = 0; i < n; i++) {
+		let v = 1;
+		for (let j = 0; j < cols; j++) { A[i * cols + j] = v; v *= independent[i]; }
+	}
+	return solveLeastSquares(A, n, cols, dependent);
+}
+
+/**
  * Verify the interpolation invariant for a CSV stroke:
  *   For every knot i: ‖spline(t_i) − knot_i‖₂ < 1e-4 world units.
  *
@@ -1261,8 +2035,27 @@ function formatPolynomial(varName, coeffs) {
  * Stores stroke.equationStrings = { x, y, note }.
  */
 function generateEquationStrings(stroke) {
-	const spline = stroke.spline;
+	// If an explicit form was recognized, use it as the primary display.
+	// Parametric x(t)/y(t) is shown below in muted text as secondary.
+	if (stroke.explicitForm) {
+		const spline = stroke.spline;
+		let note = '';
+		if (spline && spline.segments.length > 0) {
+			const midIdx = Math.floor(spline.segments.length / 2);
+			const seg = spline.segments[midIdx];
+			const ayFlipped = seg.ay.map(c => -c);
+			note = formatPolynomial('x(t)', seg.ax) + '\n' + formatPolynomial('y(t)', ayFlipped);
+		}
+		stroke.equationStrings = {
+			explicit: stroke.explicitForm.eq,
+			x: null,
+			y: null,
+			note,
+		};
+		return;
+	}
 
+	const spline = stroke.spline;
 	if (!spline || spline.segments.length === 0) {
 		stroke.equationStrings = null;
 		return;
@@ -1308,6 +2101,15 @@ function renderEquationPanel() {
 		card.className = 'eq-card';
 		card.setAttribute('data-stroke-index', idx);
 
+		card.addEventListener('mouseenter', () => {
+			hoveredStrokeIndex = idx;
+			redraw();
+		});
+		card.addEventListener('mouseleave', () => {
+			hoveredStrokeIndex = null;
+			redraw();
+		});
+
 		// Colour swatch strip on the left
 		const swatch = document.createElement('div');
 		swatch.className = 'eq-swatch';
@@ -1318,26 +2120,69 @@ function renderEquationPanel() {
 		const body = document.createElement('div');
 		body.className = 'eq-body';
 
-		const xLine = document.createElement('div');
-		xLine.className = 'eq-line';
-		xLine.textContent = stroke.equationStrings.x;
-		body.appendChild(xLine);
+		if (stroke.equationStrings.explicit) {
+			const explicitLine = document.createElement('div');
+			explicitLine.className = 'eq-line';
+			explicitLine.textContent = stroke.equationStrings.explicit;
+			body.appendChild(explicitLine);
+		} else {
+			const xLine = document.createElement('div');
+			xLine.className = 'eq-line';
+			xLine.textContent = stroke.equationStrings.x;
+			body.appendChild(xLine);
 
-		const yLine = document.createElement('div');
-		yLine.className = 'eq-line';
-		yLine.textContent = stroke.equationStrings.y;
-		body.appendChild(yLine);
+			const yLine = document.createElement('div');
+			yLine.className = 'eq-line';
+			yLine.textContent = stroke.equationStrings.y;
+			body.appendChild(yLine);
+		}
 
 		if (stroke.equationStrings.note) {
-			const noteLine = document.createElement('div');
-			noteLine.className = 'eq-line';
-			noteLine.style.color = 'var(--text-muted)';
-			noteLine.style.fontSize = '0.78rem';
-			noteLine.textContent = stroke.equationStrings.note;
-			body.appendChild(noteLine);
+			stroke.equationStrings.note.split('\n').forEach(line => {
+				const noteLine = document.createElement('div');
+				noteLine.className = 'eq-line';
+				noteLine.style.color = 'var(--text-muted)';
+				noteLine.style.fontSize = '0.78rem';
+				noteLine.textContent = line;
+				body.appendChild(noteLine);
+			});
 		}
 
 		card.appendChild(body);
+
+		// Snap toggle button — only for strokes with an explicit form
+		if (stroke.explicitForm) {
+			const toggleSnap = document.createElement('button');
+			toggleSnap.className = 'snap-toggle';
+			toggleSnap.title = stroke.snapped ? 'Show original' : 'Snap to curve';
+			toggleSnap.innerHTML = stroke.snapped
+				? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z"/><path d="M8 12h8M12 8v8"/></svg>`
+				: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+			toggleSnap.addEventListener('click', () => {
+				stroke.snapped = !stroke.snapped;
+				renderEquationPanel();
+				redraw();
+			});
+			card.appendChild(toggleSnap);
+		}
+
+		card.addEventListener('dblclick', () => {
+			let expr = '';
+			if (stroke.explicitForm?.raw) {
+				// Plotted stroke — already typable
+				expr = stroke.explicitForm.raw;
+			} else if (stroke.explicitForm?.eq) {
+				// Recognized shape — convert rendered → typable
+				const orientation = stroke.explicitForm.type?.endsWith('-x') ? 'yx' : 'xy';
+				expr = eqToTypable(stroke.explicitForm.eq, orientation);
+			} else if (stroke.equationStrings?.explicit) {
+				expr = eqToTypable(stroke.equationStrings.explicit, 'xy');
+			}
+			document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+			card.classList.add('editing');
+			openPlotBar(expr, idx);
+		});
+
 		equationList.appendChild(card);
 	});
 
@@ -1420,6 +2265,97 @@ function strokeScreenDistance(stroke, sx, sy) {
 		if (d2 < minD2) minD2 = d2;
 	}
 	return Math.sqrt(minD2);
+}
+
+/**
+ * Find the nearest spline segment and knot to a screen point.
+ * Returns null if no spline strokes exist.
+ */
+function findNearestSegment(sx, sy) {
+	const SNAP_RADIUS = 40; // screen px
+	let best = null;
+	let bestD = Infinity;
+
+	for (const stroke of strokes) {
+		const spline = stroke.spline;
+		if (!spline || spline.segments.length === 0) continue;
+
+		const segs = spline.segments;
+		for (let si = 0; si < segs.length; si++) {
+			const seg = segs[si];
+			// Sample 30 points along segment, find closest
+			for (let i = 0; i <= 30; i++) {
+				const u = i / 30;
+				const wx = evaluatePolynomial(seg.ax, u);
+				const wy = evaluatePolynomial(seg.ay, u);
+				const sp2 = worldToScreen(wx, wy);
+				const d = Math.hypot(sp2.x - sx, sp2.y - sy);
+				if (d < bestD) {
+					bestD = d;
+					best = {
+						stroke, seg, si, segCount: segs.length, u,
+						t: seg.tStart + u * (seg.tEnd - seg.tStart)
+					};
+				}
+			}
+		}
+	}
+	return bestD < SNAP_RADIUS ? best : null;
+}
+
+/**
+ * Find the nearest knot to a screen point across all spline strokes.
+ */
+function findNearestKnot(sx, sy) {
+	const SNAP_RADIUS = 30;
+	let best = null;
+	let bestD = Infinity;
+
+	for (const stroke of strokes) {
+		const spline = stroke.spline;
+		if (!spline) continue;
+		spline.controlPoints.forEach((p, ki) => {
+			const sp = worldToScreen(p.x, p.y);
+			const d = Math.hypot(sp.x - sx, sp.y - sy);
+			if (d < bestD) {
+				bestD = d;
+				best = { stroke, knot: p, ki, t: spline.tvals[ki] };
+			}
+		});
+	}
+	return bestD < SNAP_RADIUS ? best : null;
+}
+
+/**
+ * Find the nearest open endpoint of any non-closed stroke,
+ * within ENDPOINT_SNAP_RADIUS screen px of the given screen point.
+ * Returns { strokeIdx, end, point } or null.
+ */
+const ENDPOINT_SNAP_RADIUS = 20; // screen px
+
+function findNearestEndpoint(sx, sy) {
+	let best = null;
+	let bestD = Infinity;
+
+	for (let i = 0; i < strokes.length; i++) {
+		const stroke = strokes[i];
+		if (stroke.curveType === 'closed') continue;
+		const pts = (stroke.snapped && stroke.snappedPoints && stroke.snappedPoints.length > 0)
+			? stroke.snappedPoints
+			: stroke.points;
+		if (!pts || pts.length < 1) continue;
+
+		for (const end of ['first', 'last']) {
+			const p = end === 'first' ? pts[0] : pts[pts.length - 1];
+			const sp = worldToScreen(p.x, p.y);
+			const d = Math.hypot(sp.x - sx, sp.y - sy);
+			if (d < bestD && d < ENDPOINT_SNAP_RADIUS) {
+				bestD = d;
+				best = { strokeIdx: i, end, point: p };
+			}
+		}
+	}
+	return best;
 }
 
 const ERASE_RADIUS_FULL = 15; // px screen — full-stroke proximity threshold
@@ -1509,6 +2445,8 @@ function erasePartialAt(sx, sy) {
 			resampleStroke(stroke);
 			buildCatmullRomSpline(stroke);
 			classifyCurve(stroke);                   // Step 3.3: curve classification
+			recognizeExplicitForm(stroke);
+			buildSnappedPoints(stroke);
 			generateEquationStrings(stroke);
 		});
 		updateStrokeCount();
@@ -1597,7 +2535,25 @@ canvas.addEventListener('pointerdown', (e) => {
 			return;
 		}
 		isDrawing = true;
-		currentStroke = { color: activeColor, width: brushWidth, points: [wp] };
+
+		// Snap to nearest endpoint if close enough
+		const ep = findNearestEndpoint(sp.x, sp.y);
+		if (ep) {
+			const targetStroke = strokes[ep.strokeIdx];
+			const snapPts = (targetStroke.snapped && targetStroke.snappedPoints?.length > 0)
+				? targetStroke.snappedPoints
+				: targetStroke.points;
+			const snapPoint = ep.end === 'first' ? snapPts[0] : snapPts[snapPts.length - 1];
+			currentStroke = {
+				color: targetStroke.color,
+				width: targetStroke.width,
+				points: [snapPoint],
+				_continueFrom: { ...ep, point: snapPoint },
+			};
+		} else {
+			currentStroke = { color: activeColor, width: brushWidth, points: [wp] };
+		}
+		continuationTarget = null;
 		redraw();
 	} else if (mode === 'erase') {
 		eraseAt(sp.x, sp.y);
@@ -1625,24 +2581,65 @@ canvas.addEventListener('pointermove', (e) => {
 		coordsDisplay.textContent = `x: ${wp.x.toFixed(1)}  y: ${(-wp.y).toFixed(1)}`;
 	}
 
+	// Segment + knot hover detection (always active, any mode)
+	const nearSeg = findNearestSegment(sp.x, sp.y);
+	const nearKnot = findNearestKnot(sp.x, sp.y);
+
+	if (nearSeg) {
+		const prev = hoveredSegment;
+		hoveredSegment = nearSeg;
+		// Only redraw if segment changed
+		if (!prev || prev.seg !== nearSeg.seg) redraw();
+
+		let info = `seg ${nearSeg.si + 1}/${nearSeg.segCount}  t=${nearSeg.t.toFixed(3)}`;
+		if (nearKnot) {
+			info += `  knot ${nearKnot.ki}  (${nearKnot.knot.x.toFixed(2)}, ${(-nearKnot.knot.y).toFixed(2)})`;
+		}
+		segmentDisplay.textContent = info;
+	} else {
+		if (hoveredSegment) { hoveredSegment = null; redraw(); }
+		segmentDisplay.textContent = '';
+	}
+
+	// Endpoint snap detection (draw mode only)
+	if (mode === 'draw' && !isDrawing) {
+		const ep = findNearestEndpoint(sp.x, sp.y);
+		if (ep !== continuationTarget) {
+			continuationTarget = ep;
+			redraw();
+		}
+	}
+
 	// Pinch-to-zoom (two active pointers)
 	if (activePointers.size === 2) {
 		e.preventDefault();
 		const [a, b] = [...activePointers.values()];
 		const dist = Math.hypot(a.x - b.x, a.y - b.y);
+		const midX = (a.x + b.x) / 2 - canvas.getBoundingClientRect().left;
+		const midY = (a.y + b.y) / 2 - canvas.getBoundingClientRect().top;
+
 		if (lastPinchDist > 0) {
+			// Zoom around midpoint
 			const factor = dist / lastPinchDist;
-			const midX = (a.x + b.x) / 2 - canvas.getBoundingClientRect().left;
-			const midY = (a.y + b.y) / 2 - canvas.getBoundingClientRect().top;
 			applyZoom(factor, midX, midY);
+
+			// Pan: translate by midpoint movement
+			if (lastPinchMid) {
+				xOffset += midX - lastPinchMid.x;
+				yOffset += midY - lastPinchMid.y;
+				redraw();
+			}
 		}
 		lastPinchDist = dist;
+		lastPinchMid = { x: midX, y: midY };
 		return;
 	}
 	lastPinchDist = 0;
+	lastPinchMid = null;
 
 	if (mode === 'draw' && isDrawing && currentStroke) {
 		e.preventDefault();
+		if (continuationTarget !== null) { continuationTarget = null; redraw(); }
 
 		// FIX-5: Reject non-finite world points before they can enter the stroke.
 		// This prevents a malformed pointer event from injecting NaN/Infinity
@@ -1670,6 +2667,7 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', (e) => {
 	activePointers.delete(e.pointerId);
 	lastPinchDist = 0;
+	lastPinchMid = null;
 
 	if (mode === 'draw' && isDrawing) {
 		isDrawing = false;
@@ -1692,12 +2690,55 @@ canvas.addEventListener('pointerup', (e) => {
 				(rawPts.length >= 2 ? `  end=(${rawPts[rawPts.length - 1].x}, ${rawPts[rawPts.length - 1].y})` : '')
 			);
 
-			normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
-			resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
-			buildCatmullRomSpline(currentStroke);     // Step 3.1: centripetal Catmull-Rom spline
-			classifyCurve(currentStroke);             // Step 3.3: curve classification
-			generateEquationStrings(currentStroke);   // Step 3.2: format equation strings
-			strokes.push(currentStroke);
+			if (currentStroke._continueFrom) {
+				// ── Merge with existing stroke ──
+				const { strokeIdx, end } = currentStroke._continueFrom;
+				const target = strokes[strokeIdx];
+
+				// New points drawn — drop the seed (index 0) which duplicates the snap point
+				const newPts = currentStroke.points.slice(1);
+				if (newPts.length === 0) {
+					// Nothing drawn, abort
+				} else {
+					// Build merged point array with NO duplicate at the seam
+					// Also strip 2 points from the target boundary to eliminate near-duplicates
+					// that confuse the Catmull-Rom phantom tangent calculation
+					const STRIP = 2;
+					if (end === 'first') {
+						const trimmed = target.points.slice(STRIP);
+						target.points = [...newPts.reverse(), ...trimmed];
+					} else {
+						const trimmed = target.points.slice(0, target.points.length - STRIP);
+						target.points = [...trimmed, ...newPts];
+					}
+
+					// Reset snap state — shape has changed
+					target.snapped = false;
+					target.snappedPoints = null;
+					target.explicitForm = null;
+
+					// Re-run full pipeline
+					normalizeStroke(target);
+					resampleStroke(target);
+					buildCatmullRomSpline(target);
+					classifyCurve(target);
+					recognizeExplicitForm(target);
+					buildSnappedPoints(target);
+					generateEquationStrings(target);
+				}
+			} else {
+				// ── New stroke ──
+				normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
+				resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
+				buildCatmullRomSpline(currentStroke);     // Step 3.1: centripetal Catmull-Rom spline
+				classifyCurve(currentStroke);             // Step 3.3: curve classification
+				recognizeExplicitForm(currentStroke);     // Step A: explicit form scaffold
+				buildSnappedPoints(currentStroke);        // Step 4.3: snap to recognized shape
+				generateEquationStrings(currentStroke);   // Step 3.2: format equation strings
+				strokes.push(currentStroke);
+			}
+
+			continuationTarget = null;
 		}
 		currentStroke = null;
 		updateStrokeCount();
@@ -1716,6 +2757,7 @@ canvas.addEventListener('pointerup', (e) => {
 canvas.addEventListener('pointercancel', (e) => {
 	activePointers.delete(e.pointerId);
 	lastPinchDist = 0;
+	lastPinchMid = null;
 	isDrawing = false;
 	currentStroke = null;
 	panStart = null;
@@ -1733,17 +2775,21 @@ canvas.addEventListener('pointerleave', (e) => {
 canvas.addEventListener('wheel', (e) => {
 	e.preventDefault();
 	const sp = getScreenPoint(e);
-
-	// Normalise delta: deltaMode 0 = px, 1 = lines (~16px), 2 = pages (~600px)
 	const modeScale = e.deltaMode === 2 ? 600 : e.deltaMode === 1 ? 16 : 1;
-	const delta = e.deltaY * modeScale;
 
-	// Exponential zoom: each pixel of scroll = 1.5% scale change
-	// Clamp raw factor to ±10% per wheel event to prevent jumps
-	const rawFactor = Math.exp(-delta * 0.015);
-	const factor = Math.min(1.10, Math.max(1 / 1.10, rawFactor));
-
-	applyZoom(factor, sp.x, sp.y);
+	if (e.ctrlKey) {
+		// Pinch-to-zoom (trackpad pinch or Ctrl+scroll)
+		const delta = e.deltaY * modeScale;
+		const rawFactor = Math.exp(-delta * 0.015);
+		const factor = Math.min(1.10, Math.max(1 / 1.10, rawFactor));
+		applyZoom(factor, sp.x, sp.y);
+	} else {
+		// Two-finger scroll — pan
+		xOffset -= e.deltaX * modeScale;
+		yOffset -= e.deltaY * modeScale;
+		markInteracted();
+		redraw();
+	}
 }, { passive: false });
 
 // ─── Color Helpers ────────────────────────────────────────────────────────────
@@ -1782,8 +2828,11 @@ zoomResetBtn.addEventListener('click', () => {
 	redraw();
 });
 
+document.getElementById('export-csv-btn').addEventListener('click', exportLastStrokeAsCSV);
+
 undoBtn.addEventListener('click', () => {
 	if (strokes.length === 0) return;
+	if (editingStrokeIndex === strokes.length - 1) closePlotBar();
 	strokes.pop();
 	updateStrokeCount();
 	updateHint();
@@ -1793,6 +2842,7 @@ undoBtn.addEventListener('click', () => {
 
 clearBtn.addEventListener('click', () => {
 	if (strokes.length === 0 && !currentStroke) return;
+	closePlotBar();
 	strokes = [];
 	currentStroke = null;
 	isDrawing = false;
@@ -1885,6 +2935,12 @@ if (paneResizer && leftPane) {
 }
 
 // CSV Upload logic
+document.getElementById('add-fn-btn').addEventListener('click', () => {
+	editingStrokeIndex = null;
+	document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+	openPlotBar();
+});
+
 if (csvUploadBtn && csvFileInput) {
 	csvUploadBtn.addEventListener('click', () => csvFileInput.click());
 	csvFileInput.addEventListener('change', (e) => {
@@ -1946,6 +3002,8 @@ if (csvUploadBtn && csvFileInput) {
 			buildCatmullRomSpline(csvStroke);    // Interpolating spline through every knot
 			assertSplineInterpolates(csvStroke); // Lock invariant: curve must pass through all points
 			classifyCurve(csvStroke);
+			recognizeExplicitForm(csvStroke);
+			buildSnappedPoints(csvStroke);
 			generateEquationStrings(csvStroke);
 			strokes.push(csvStroke);
 
@@ -2019,6 +3077,7 @@ window.addEventListener('resize', resizeCanvas);
 	xOffset = cssW() / 2;
 	yOffset = cssH() / 2;
 
+	plotBar.classList.add('hidden');
 	setMode('draw');
 	updateHint();
 	updateStrokeCount();
@@ -2040,6 +3099,17 @@ window.addEventListener('resize', resizeCanvas);
  */
 function getStrokes() {
 	return JSON.parse(JSON.stringify(strokes));
+}
+
+function exportLastStrokeAsCSV() {
+	const stroke = strokes[strokes.length - 1];
+	if (!stroke || stroke.isCSV) return;
+	const rows = stroke.points.map(p => `${p.x.toFixed(6)},${(-p.y).toFixed(6)}`);
+	const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
+	const a = document.createElement('a');
+	a.href = URL.createObjectURL(blob);
+	a.download = 'stroke.csv';
+	a.click();
 }
 
 /**

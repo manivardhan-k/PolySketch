@@ -803,6 +803,16 @@ body {
   text-align: right;
 }
 
+#segment-display {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent-light);
+  letter-spacing: 0.03em;
+  opacity: 0.85;
+  flex: 1;
+  text-align: center;
+}
+
 /* ===================================================
    Scrollbar global
    =================================================== */
@@ -845,4 +855,154 @@ body {
   #mode-pan span {
     display: none;
   }
+}
+
+/* ── Snap toggle button on eq cards ── */
+.snap-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: auto 8px auto 0;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.15s;
+}
+
+.snap-toggle:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-hover);
+  color: var(--accent-light);
+}
+
+/* ── Plot input bar ── */
+#plot-bar {
+  position: absolute;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-glass);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-lg);
+  padding: 12px 16px;
+  box-shadow: var(--shadow-md);
+  z-index: 20;
+  min-width: 420px;
+  transition: opacity 0.2s;
+}
+
+#plot-bar.hidden {
+  display: none;
+}
+
+#plot-bar-prefix {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
+#plot-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  color: var(--text-primary);
+  caret-color: var(--accent-light);
+  min-width: 240px;
+  padding: 4px 0;
+}
+
+#plot-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+#plot-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 16px;
+  background: var(--accent);
+  border: none;
+  border-radius: var(--radius-sm);
+  color: #fff;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s;
+  white-space: nowrap;
+}
+
+#plot-btn:hover {
+  background: var(--accent-light);
+}
+
+#plot-close-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s;
+  flex-shrink: 0;
+}
+
+#plot-close-btn:hover {
+  color: var(--text-primary);
+}
+
+/* ── Eq card edit mode ── */
+.eq-card.editing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+/* ── Add function button in left pane ── */
+#add-fn-bar {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+#add-fn-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px;
+  background: transparent;
+  border: 1px dashed var(--border-hover);
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+#add-fn-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--accent-light);
+  color: var(--accent-light);
 }
