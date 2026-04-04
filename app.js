@@ -52,6 +52,10 @@ let hoveredStrokeIndex = null; // index into strokes[], driven by eq card hover
 let continuationTarget = null; // { strokeIdx, end: 'first'|'last', point: {x,y} } | null
 let editingStrokeIndex = null; // index of stroke being edited via double-click
 
+let undoStack = []; // array of strokes[] snapshots
+let redoStack = [];
+const MAX_HISTORY = 50;
+
 // ─── DOM References ──────────────────────────────────────────────────────────
 
 const canvas = document.getElementById('drawing-canvas');
@@ -61,6 +65,7 @@ const colorSwatch = document.getElementById('color-swatch');
 const paletteDots = document.querySelectorAll('.palette-dot');
 const brushSlider = document.getElementById('brush-size');
 const undoBtn = document.getElementById('undo-btn');
+const redoBtn = document.getElementById('redo-btn');
 const clearBtn = document.getElementById('clear-btn');
 const strokeCount = document.getElementById('stroke-count');
 const coordsDisplay = document.getElementById('coords-display');
@@ -92,6 +97,45 @@ const plotBar = document.getElementById('plot-bar');
 const plotInput = document.getElementById('plot-input');
 const plotBtn = document.getElementById('plot-btn');
 const plotCloseBtn = document.getElementById('plot-close-btn');
+
+// ─── History ─────────────────────────────────────────────────────────────────
+
+/** Save current strokes to undo stack. Call BEFORE making any change. */
+function pushHistory() {
+	undoStack.push(JSON.parse(JSON.stringify(strokes)));
+	if (undoStack.length > MAX_HISTORY) undoStack.shift();
+	redoStack = [];
+	updateHistoryButtons();
+}
+
+/** Restore a snapshot into strokes[] and re-run display pipeline. */
+function restoreSnapshot(snapshot) {
+	strokes = snapshot.map(s => {
+		normalizeStroke(s);
+		if (s.isCSV) {
+			buildCSVSamples(s);
+		} else {
+			resampleStroke(s);
+		}
+		buildCatmullRomSpline(s);
+		classifyCurve(s);
+		recognizeExplicitForm(s);
+		buildSnappedPoints(s);
+		generateEquationStrings(s);
+		return s;
+	});
+	updateStrokeCount();
+	updateHint();
+	renderEquationPanel();
+	redraw();
+}
+
+function updateHistoryButtons() {
+	undoBtn.disabled = undoStack.length === 0;
+	redoBtn.disabled = redoStack.length === 0;
+	undoBtn.style.opacity = undoStack.length === 0 ? '0.35' : '';
+	redoBtn.style.opacity = redoStack.length === 0 ? '0.35' : '';
+}
 
 // ─── Canvas Sizing ───────────────────────────────────────────────────────────
 
@@ -1445,6 +1489,7 @@ function commitPlottedStroke(stroke) {
 		note: '',
 	};
 
+	pushHistory();
 	if (editingStrokeIndex !== null && strokes[editingStrokeIndex]) {
 		strokes[editingStrokeIndex] = stroke;
 	} else {
@@ -2085,112 +2130,186 @@ function generateEquationStrings(stroke) {
  * Shows the placeholder illustration when no valid strokes exist.
  */
 function renderEquationPanel() {
-	// Keep the placeholder element, remove only stroke cards
-	const existing = equationList.querySelectorAll('.eq-card');
-	existing.forEach(el => el.remove());
-
 	const placeholder = document.getElementById('equation-placeholder');
+
+	// Build a map of currently rendered cards by stroke index
+	const existingCards = new Map();
+	equationList.querySelectorAll('.eq-card').forEach(el => {
+		const idx = parseInt(el.getAttribute('data-stroke-index'), 10);
+		if (!isNaN(idx)) existingCards.set(idx, el);
+	});
+
+	// Collect which stroke indices are valid this render
+	const validIndices = new Set();
 	let validCount = 0;
 
 	strokes.forEach((stroke, idx) => {
 		if (!stroke.equationStrings) return;
-
 		validCount++;
+		validIndices.add(idx);
 
-		const card = document.createElement('div');
-		card.className = 'eq-card';
-		card.setAttribute('data-stroke-index', idx);
+		if (existingCards.has(idx)) {
+			// ── Update existing card in-place (no flash) ──
+			const card = existingCards.get(idx);
 
-		card.addEventListener('mouseenter', () => {
-			hoveredStrokeIndex = idx;
-			redraw();
-		});
-		card.addEventListener('mouseleave', () => {
-			hoveredStrokeIndex = null;
-			redraw();
-		});
+			// Update data index in case strokes shifted
+			card.setAttribute('data-stroke-index', idx);
 
-		// Colour swatch strip on the left
-		const swatch = document.createElement('div');
-		swatch.className = 'eq-swatch';
-		swatch.style.background = stroke.color || '#7c3aed';
-		card.appendChild(swatch);
+			// Update editing highlight
+			card.classList.toggle('editing', editingStrokeIndex === idx);
 
-		// Text block
-		const body = document.createElement('div');
-		body.className = 'eq-body';
+			// Update swatch color
+			const swatch = card.querySelector('.eq-swatch');
+			if (swatch) swatch.style.background = stroke.color || '#7c3aed';
 
-		if (stroke.equationStrings.explicit) {
-			const explicitLine = document.createElement('div');
-			explicitLine.className = 'eq-line';
-			explicitLine.textContent = stroke.equationStrings.explicit;
-			body.appendChild(explicitLine);
+			// Update equation text lines
+			const body = card.querySelector('.eq-body');
+			if (body) {
+				// Clear and repopulate body text only
+				body.innerHTML = '';
+
+				if (stroke.equationStrings.explicit) {
+					const explicitLine = document.createElement('div');
+					explicitLine.className = 'eq-line';
+					explicitLine.textContent = stroke.equationStrings.explicit;
+					body.appendChild(explicitLine);
+				} else {
+					if (stroke.equationStrings.x) {
+						const xLine = document.createElement('div');
+						xLine.className = 'eq-line';
+						xLine.textContent = stroke.equationStrings.x;
+						body.appendChild(xLine);
+					}
+					if (stroke.equationStrings.y) {
+						const yLine = document.createElement('div');
+						yLine.className = 'eq-line';
+						yLine.textContent = stroke.equationStrings.y;
+						body.appendChild(yLine);
+					}
+				}
+
+				if (stroke.equationStrings.note) {
+					stroke.equationStrings.note.split('\n').forEach(line => {
+						const noteLine = document.createElement('div');
+						noteLine.className = 'eq-line';
+						noteLine.style.color = 'var(--text-muted)';
+						noteLine.style.fontSize = '0.78rem';
+						noteLine.textContent = line;
+						body.appendChild(noteLine);
+					});
+				}
+			}
+
+			// Update snap toggle state
+			const snapToggle = card.querySelector('.snap-toggle');
+			if (snapToggle && stroke.explicitForm) {
+				snapToggle.title = stroke.snapped ? 'Show original' : 'Snap to curve';
+				snapToggle.innerHTML = stroke.snapped
+					? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z"/><path d="M8 12h8M12 8v8"/></svg>`
+					: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+			}
+
 		} else {
-			const xLine = document.createElement('div');
-			xLine.className = 'eq-line';
-			xLine.textContent = stroke.equationStrings.x;
-			body.appendChild(xLine);
+			// ── Create new card ──
+			const card = document.createElement('div');
+			card.className = 'eq-card eq-card-new';
+			card.setAttribute('data-stroke-index', idx);
 
-			const yLine = document.createElement('div');
-			yLine.className = 'eq-line';
-			yLine.textContent = stroke.equationStrings.y;
-			body.appendChild(yLine);
-		}
+			if (editingStrokeIndex === idx) card.classList.add('editing');
 
-		if (stroke.equationStrings.note) {
-			stroke.equationStrings.note.split('\n').forEach(line => {
-				const noteLine = document.createElement('div');
-				noteLine.className = 'eq-line';
-				noteLine.style.color = 'var(--text-muted)';
-				noteLine.style.fontSize = '0.78rem';
-				noteLine.textContent = line;
-				body.appendChild(noteLine);
-			});
-		}
-
-		card.appendChild(body);
-
-		// Snap toggle button — only for strokes with an explicit form
-		if (stroke.explicitForm) {
-			const toggleSnap = document.createElement('button');
-			toggleSnap.className = 'snap-toggle';
-			toggleSnap.title = stroke.snapped ? 'Show original' : 'Snap to curve';
-			toggleSnap.innerHTML = stroke.snapped
-				? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z"/><path d="M8 12h8M12 8v8"/></svg>`
-				: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`;
-			toggleSnap.addEventListener('click', () => {
-				stroke.snapped = !stroke.snapped;
-				renderEquationPanel();
+			card.addEventListener('mouseenter', () => {
+				hoveredStrokeIndex = idx;
 				redraw();
 			});
-			card.appendChild(toggleSnap);
-		}
+			card.addEventListener('mouseleave', () => {
+				hoveredStrokeIndex = null;
+				redraw();
+			});
 
-		card.addEventListener('dblclick', () => {
-			let expr = '';
-			if (stroke.explicitForm?.raw) {
-				// Plotted stroke — already typable
-				expr = stroke.explicitForm.raw;
-			} else if (stroke.explicitForm?.eq) {
-				// Recognized shape — convert rendered → typable
-				const orientation = stroke.explicitForm.type?.endsWith('-x') ? 'yx' : 'xy';
-				expr = eqToTypable(stroke.explicitForm.eq, orientation);
-			} else if (stroke.equationStrings?.explicit) {
-				expr = eqToTypable(stroke.equationStrings.explicit, 'xy');
+			const swatch = document.createElement('div');
+			swatch.className = 'eq-swatch';
+			swatch.style.background = stroke.color || '#7c3aed';
+			card.appendChild(swatch);
+
+			const body = document.createElement('div');
+			body.className = 'eq-body';
+
+			if (stroke.equationStrings.explicit) {
+				const explicitLine = document.createElement('div');
+				explicitLine.className = 'eq-line';
+				explicitLine.textContent = stroke.equationStrings.explicit;
+				body.appendChild(explicitLine);
+			} else {
+				if (stroke.equationStrings.x) {
+					const xLine = document.createElement('div');
+					xLine.className = 'eq-line';
+					xLine.textContent = stroke.equationStrings.x;
+					body.appendChild(xLine);
+				}
+				if (stroke.equationStrings.y) {
+					const yLine = document.createElement('div');
+					yLine.className = 'eq-line';
+					yLine.textContent = stroke.equationStrings.y;
+					body.appendChild(yLine);
+				}
 			}
-			document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
-			card.classList.add('editing');
-			openPlotBar(expr, idx);
-		});
 
-		equationList.appendChild(card);
+			if (stroke.equationStrings.note) {
+				stroke.equationStrings.note.split('\n').forEach(line => {
+					const noteLine = document.createElement('div');
+					noteLine.className = 'eq-line';
+					noteLine.style.color = 'var(--text-muted)';
+					noteLine.style.fontSize = '0.78rem';
+					noteLine.textContent = line;
+					body.appendChild(noteLine);
+				});
+			}
+
+			card.appendChild(body);
+
+			if (stroke.explicitForm) {
+				const toggleSnap = document.createElement('button');
+				toggleSnap.className = 'snap-toggle';
+				toggleSnap.title = stroke.snapped ? 'Show original' : 'Snap to curve';
+				toggleSnap.innerHTML = stroke.snapped
+					? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z"/><path d="M8 12h8M12 8v8"/></svg>`
+					: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+				toggleSnap.addEventListener('click', () => {
+					stroke.snapped = !stroke.snapped;
+					renderEquationPanel();
+					redraw();
+				});
+				card.appendChild(toggleSnap);
+			}
+
+			card.addEventListener('dblclick', () => {
+				let expr = '';
+				if (stroke.explicitForm?.raw) {
+					expr = stroke.explicitForm.raw;
+				} else if (stroke.explicitForm?.eq) {
+					const orientation = stroke.explicitForm.type?.endsWith('-x') ? 'yx' : 'xy';
+					expr = eqToTypable(stroke.explicitForm.eq, orientation);
+				} else if (stroke.equationStrings?.explicit) {
+					expr = eqToTypable(stroke.equationStrings.explicit, 'xy');
+				}
+				document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+				card.classList.add('editing');
+				openPlotBar(expr, idx);
+			});
+
+			equationList.appendChild(card);
+		}
+	});
+
+	// Remove cards for strokes that no longer exist
+	existingCards.forEach((card, idx) => {
+		if (!validIndices.has(idx)) card.remove();
 	});
 
 	if (placeholder) {
 		placeholder.style.display = validCount === 0 ? '' : 'none';
 	}
 }
-
 function updateHint() {
 	// Once the user has interacted with the canvas, hide the hint permanently.
 	if (hasInteracted) {
@@ -2259,7 +2378,10 @@ function applyZoom(factor, pivotSX, pivotSY) {
  */
 function strokeScreenDistance(stroke, sx, sy) {
 	let minD2 = Infinity;
-	for (const pt of stroke.points) {
+	const pts = (stroke.snapped && stroke.snappedPoints?.length > 0)
+		? stroke.snappedPoints
+		: stroke.points;
+	for (const pt of pts) {
 		const { x: px, y: py } = worldToScreen(pt.x, pt.y);
 		const d2 = (px - sx) ** 2 + (py - sy) ** 2;
 		if (d2 < minD2) minD2 = d2;
@@ -2277,6 +2399,7 @@ function findNearestSegment(sx, sy) {
 	let bestD = Infinity;
 
 	for (const stroke of strokes) {
+		if (stroke.isPlotted) continue; // plotted strokes render from snappedPoints, not spline
 		const spline = stroke.spline;
 		if (!spline || spline.segments.length === 0) continue;
 
@@ -2375,6 +2498,7 @@ function eraseFullAt(sx, sy) {
 		}
 	}
 	if (closest !== -1) {
+		pushHistory();
 		strokes.splice(closest, 1);
 		strokes.forEach(stroke => {
 			generateEquationStrings(stroke); // recalc x(t)/y(t)
@@ -2404,7 +2528,10 @@ function erasePartialAt(sx, sy) {
 
 	for (const stroke of strokes) {
 		// Mark each point: true = keep, false = erased
-		const keep = stroke.points.map(pt => {
+		const erasePts = (stroke.snapped && stroke.snappedPoints?.length > 0)
+			? stroke.snappedPoints
+			: stroke.points;
+		const keep = erasePts.map(pt => {
 			const dx = pt.x - wp.x;
 			const dy = pt.y - wp.y;
 			return dx * dx + dy * dy > r2;
@@ -2420,10 +2547,13 @@ function erasePartialAt(sx, sy) {
 		changed = true;
 
 		// Split into contiguous groups of kept points
+		const srcPts = (stroke.snapped && stroke.snappedPoints?.length > 0)
+			? stroke.snappedPoints
+			: stroke.points;
 		let segment = [];
-		for (let i = 0; i < stroke.points.length; i++) {
+		for (let i = 0; i < srcPts.length; i++) {
 			if (keep[i]) {
-				segment.push(stroke.points[i]);
+				segment.push(srcPts[i]);
 			} else {
 				if (segment.length >= 1) {
 					newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
@@ -2438,6 +2568,7 @@ function erasePartialAt(sx, sy) {
 	}
 
 	if (changed) {
+		pushHistory();
 		strokes = newStrokes;
 		strokes.forEach(stroke => {
 			// Re-run the full geometry pipeline for potentially new segments
@@ -2692,6 +2823,7 @@ canvas.addEventListener('pointerup', (e) => {
 
 			if (currentStroke._continueFrom) {
 				// ── Merge with existing stroke ──
+				pushHistory();
 				const { strokeIdx, end } = currentStroke._continueFrom;
 				const target = strokes[strokeIdx];
 
@@ -2843,6 +2975,7 @@ undoBtn.addEventListener('click', () => {
 clearBtn.addEventListener('click', () => {
 	if (strokes.length === 0 && !currentStroke) return;
 	closePlotBar();
+	pushHistory();
 	strokes = [];
 	currentStroke = null;
 	isDrawing = false;
@@ -3088,6 +3221,7 @@ window.addEventListener('resize', resizeCanvas);
 		if (dot.dataset.color === activeColor) dot.classList.add('active');
 	});
 
+	updateHistoryButtons();
 	console.log('[Draw2Function] Step 1.3 ready. Scale:', scale.toFixed(2), 'px/unit');
 })();
 

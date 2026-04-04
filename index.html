@@ -21,8 +21,10 @@
     <div id="left-pane-container">
       <aside id="left-pane">
         <div id="left-header">
-          <span class="pane-icon">ƒ(x)</span>
-          <h1>Equations</h1>
+          <div class="pane-logo">
+            <div class="pane-logo-mark">ƒ</div>
+            <span class="pane-logo-text">Draw<span>2</span>Function</span>
+          </div>
         </div>
 
         <div id="equation-list">
@@ -194,23 +196,28 @@
             Export
           </button>
 
-          <button id="undo-btn" class="tool-btn" title="Undo last stroke (Ctrl+Z)" aria-label="Undo">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <button id="undo-btn" class="tool-btn tool-btn--icon" title="Undo (Ctrl+Z)" aria-label="Undo">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
               stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 14 4 9l5-5" />
               <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
             </svg>
-            Undo
           </button>
-          <button id="clear-btn" class="tool-btn tool-btn--danger" title="Clear canvas" aria-label="Clear all">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          <button id="redo-btn" class="tool-btn tool-btn--icon" title="Redo (Ctrl+Y)" aria-label="Redo">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 14l5-5-5-5" />
+              <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+            </svg>
+          </button>
+          <button id="clear-btn" class="tool-btn tool-btn--icon tool-btn--danger" title="Clear canvas" aria-label="Clear all">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
               stroke-linecap="round" stroke-linejoin="round">
               <polyline points="3 6 5 6 21 6" />
               <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
               <path d="M10 11v6M14 11v6" />
               <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
             </svg>
-            Clear
           </button>
         </div>
       </div>

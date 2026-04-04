@@ -11,41 +11,43 @@
 }
 
 :root {
-  --bg-deep: #0a0b10;
-  --bg-surface: #12141c;
-  --bg-elevated: #1b1e2b;
-  --bg-glass: rgba(27, 30, 43, 0.72);
+  --bg-deep:     #080910;
+  --bg-surface:  #0f1117;
+  --bg-elevated: #171a24;
+  --bg-glass:    rgba(15, 17, 23, 0.85);
 
-  --border: rgba(255, 255, 255, 0.07);
-  --border-hover: rgba(255, 255, 255, 0.14);
+  --border:       rgba(255, 255, 255, 0.06);
+  --border-hover: rgba(255, 255, 255, 0.12);
+  --border-focus: rgba(167, 139, 250, 0.5);
 
-  --text-primary: #f0f2ff;
-  --text-secondary: #8b92b8;
-  --text-muted: #8a8eae;
+  --text-primary:   #eeeeff;
+  --text-secondary: #7e85a8;
+  --text-muted:     #4e5270;
 
-  --accent: #7c3aed;
-  --accent-glow: rgba(124, 58, 237, 0.35);
+  --accent:       #6d28d9;
+  --accent-mid:   #7c3aed;
   --accent-light: #a78bfa;
+  --accent-glow:  rgba(109, 40, 217, 0.3);
 
-  --danger: #ef4444;
-  --danger-glow: rgba(239, 68, 68, 0.25);
+  --danger:      #ef4444;
+  --danger-glow: rgba(239, 68, 68, 0.2);
 
-  --canvas-bg: #0e0f18;
+  --canvas-bg:  #080910;
   --grid-color: rgba(255, 255, 255, 0.035);
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
+  --radius-sm: 5px;
+  --radius-md: 9px;
+  --radius-lg: 14px;
 
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 8px 32px rgba(0, 0, 0, 0.5);
-  --shadow-glow: 0 0 24px var(--accent-glow);
+  --shadow-sm:   0 1px 4px rgba(0, 0, 0, 0.5);
+  --shadow-md:   0 8px 28px rgba(0, 0, 0, 0.6);
+  --shadow-glow: 0 0 20px var(--accent-glow);
 
   --font-sans: 'Inter', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
 
-  --toolbar-h: 60px;
-  --status-h: 32px;
+  --toolbar-h: 52px;
+  --status-h:  28px;
 }
 
 /* ===================================================
@@ -207,32 +209,50 @@ body {
 #left-header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 20px 20px 16px;
+  gap: 0;
+  padding: 0 16px;
+  height: 52px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-surface);
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  flex-shrink: 0;
 }
 
-.pane-icon {
+.pane-logo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+}
+
+.pane-logo-mark {
+  width: 28px;
+  height: 28px;
+  background: var(--accent-mid);
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   font-family: var(--font-mono);
-  font-size: 18px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  letter-spacing: -0.03em;
+  flex-shrink: 0;
+}
+
+.pane-logo-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+}
+
+.pane-logo-text span {
   color: var(--accent-light);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 4px 8px;
-  line-height: 1;
 }
 
 #left-header h1 {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text-primary);
-  letter-spacing: -0.01em;
+  display: none; /* replaced by logo */
 }
 
 #equation-list {
@@ -284,6 +304,17 @@ body {
 
 /* ─── Equation Cards (Step 3.2) ───────────────────────────────────────────── */
 
+@keyframes cardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .eq-card {
   display: flex;
   align-items: stretch;
@@ -291,53 +322,47 @@ body {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   overflow: hidden;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.12s, box-shadow 0.12s;
   cursor: default;
-  font-size: 1rem;
-  line-height: 1.2rem;
   flex-shrink: 0;
+  /* animation applied only on creation via .eq-card-new */
+}
+
+.eq-card-new {
+  animation: cardEnter 0.2s ease forwards;
 }
 
 .eq-card:hover {
   border-color: var(--border-hover);
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
 }
 
-/* Left colour swatch strip */
 .eq-swatch {
-  width: 4px;
+  width: 3px;
   flex-shrink: 0;
-  border-radius: var(--radius-md) 0 0 var(--radius-md);
 }
 
-/* Text block */
 .eq-body {
-  padding: 8px 12px;
+  padding: 9px 12px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
+  flex: 1;
 }
 
 .eq-line {
   font-family: var(--font-mono);
-  font-size: .90rem;
-  line-height: 1.55;
+  font-size: 12px;
+  line-height: 1.6;
   color: var(--text-primary);
   white-space: nowrap;
   overflow-x: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
-  padding-bottom: 2px;
+  scrollbar-width: none;
 }
 
 .eq-line::-webkit-scrollbar {
-  height: 4px;
-}
-
-.eq-line::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 2px;
+  display: none;
 }
 
 /* Equation cards (used later) */
@@ -407,12 +432,10 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
-  background: var(--bg-glass);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  padding: 0 12px;
+  background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
-  gap: 12px;
+  gap: 8px;
   z-index: 5;
   flex-shrink: 0;
   overflow-x: auto;
@@ -422,14 +445,13 @@ body {
 #toolbar-right {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
-/* Toolbar visual separator */
 .toolbar-sep {
   width: 1px;
-  height: 22px;
+  height: 18px;
   background: var(--border);
   margin: 0 4px;
   flex-shrink: 0;
@@ -548,44 +570,39 @@ body {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 12px;
+  padding: 5px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .tool-btn:hover {
-  background: var(--bg-glass);
-  border-color: var(--border-hover);
+  background: var(--bg-elevated);
+  border-color: var(--border);
   color: var(--text-primary);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-sm);
 }
 
 .tool-btn:active {
-  transform: translateY(0);
-  box-shadow: none;
+  opacity: 0.75;
 }
 
-/* Icon-only zoom buttons */
 .tool-btn--icon {
-  padding: 6px 8px;
+  padding: 5px 7px;
 }
 
-/* Mode toggle buttons */
 #mode-group {
   display: flex;
   align-items: center;
-  gap: 3px;
-  background: var(--bg-deep);
+  gap: 2px;
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: calc(var(--radius-sm) + 2px);
   padding: 3px;
@@ -595,39 +612,37 @@ body {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  padding: 5px 10px;
+  padding: 4px 10px;
   font-size: 12px;
   border-radius: var(--radius-sm);
-  transition: all 0.18s;
+  transition: all 0.14s;
 }
 
 .tool-btn--mode:hover {
-  background: var(--bg-elevated);
+  background: var(--bg-glass);
   color: var(--text-primary);
-  border-color: var(--border);
+  border-color: transparent;
   transform: none;
   box-shadow: none;
 }
 
 .tool-btn--mode.active {
-  background: var(--accent);
-  border-color: rgba(167, 139, 250, 0.4);
+  background: var(--accent-mid);
+  border-color: rgba(167, 139, 250, 0.25);
   color: #fff;
-  box-shadow: 0 0 10px var(--accent-glow);
+  box-shadow: none;
 }
 
-/* Erase active = amber tone */
 #mode-erase.active {
-  background: #92400e;
-  border-color: rgba(217, 119, 6, 0.5);
-  box-shadow: 0 0 10px rgba(217, 119, 6, 0.3);
+  background: #78350f;
+  border-color: rgba(217, 119, 6, 0.3);
+  box-shadow: none;
 }
 
-/* Pan active = teal tone */
 #mode-pan.active {
-  background: #0e4f4f;
-  border-color: rgba(20, 184, 166, 0.5);
-  box-shadow: 0 0 10px rgba(20, 184, 166, 0.25);
+  background: #134e4a;
+  border-color: rgba(20, 184, 166, 0.3);
+  box-shadow: none;
 }
 
 /* ── Erase sub-mode pills ── */
@@ -681,10 +696,10 @@ body {
 }
 
 .tool-btn--danger:hover {
-  background: rgba(239, 68, 68, 0.12);
-  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.25);
   color: #fca5a5;
-  box-shadow: 0 4px 12px var(--danger-glow);
+  box-shadow: none;
 }
 
 /* ===================================================
@@ -694,6 +709,15 @@ body {
   flex: 1;
   position: relative;
   overflow: hidden;
+}
+
+#canvas-wrapper::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at center, transparent 60%, rgba(8, 9, 16, 0.4) 100%);
+  pointer-events: none;
+  z-index: 0;
 }
 
 #drawing-canvas {
@@ -784,31 +808,38 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  padding: 0 14px;
   border-top: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 10px;
   font-family: var(--font-mono);
+  letter-spacing: 0.04em;
   flex-shrink: 0;
 }
 
+#stroke-count {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
 #zoom-display {
-  opacity: 0.7;
-  letter-spacing: 0.04em;
+  opacity: 0.5;
+  letter-spacing: 0.06em;
 }
 
 #coords-display {
   min-width: 140px;
   text-align: right;
+  opacity: 0.7;
 }
 
 #segment-display {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10px;
   color: var(--accent-light);
   letter-spacing: 0.03em;
-  opacity: 0.85;
+  opacity: 0.7;
   flex: 1;
   text-align: center;
 }
@@ -881,24 +912,33 @@ body {
 }
 
 /* ── Plot input bar ── */
+@keyframes plotBarEnter {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
 #plot-bar {
   position: absolute;
-  bottom: 28px;
+  bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 10px;
-  background: var(--bg-glass);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: var(--bg-surface);
   border: 1px solid var(--border-hover);
   border-radius: var(--radius-lg);
-  padding: 12px 16px;
-  box-shadow: var(--shadow-md);
+  padding: 10px 14px;
+  box-shadow: var(--shadow-md), 0 0 0 1px rgba(167, 139, 250, 0.08);
   z-index: 20;
   min-width: 420px;
-  transition: opacity 0.2s;
+  animation: plotBarEnter 0.18s ease forwards;
 }
 
 #plot-bar.hidden {
@@ -907,10 +947,13 @@ body {
 
 #plot-bar-prefix {
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: 12px;
   color: var(--text-muted);
   white-space: nowrap;
   user-select: none;
+  padding-right: 4px;
+  border-right: 1px solid var(--border);
+  margin-right: 2px;
 }
 
 #plot-input {
