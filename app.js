@@ -20,7 +20,7 @@ let strokes = [];
 let currentStroke = null;
 
 let isDrawing = false;
-let activeColor = '#7c3aed';
+let activeColor = '#515f74';
 let brushWidth = 3;
 
 // ─── Viewport State ──────────────────────────────────────────────────────────
@@ -216,10 +216,10 @@ function cssW() { return canvas.width / (window.devicePixelRatio || 1); }
 /** Height of canvas in CSS pixels */
 function cssH() { return canvas.height / (window.devicePixelRatio || 1); }
 
-const AXIS_COLOR = 'rgba(255,255,255,0.85)';  // bright white for axis lines
-const TICK_COLOR = 'rgba(255,255,255,0.50)';  // slightly dimmer for ticks
-const LABEL_COLOR = 'rgba(255,255,255,0.80)';  // near-white for labels
-const GRID_COLOR = 'rgba(255,255,255,0.06)';  // very subtle grid fill
+const AXIS_COLOR = 'rgba(60, 80, 100, 0.70)';
+const TICK_COLOR = 'rgba(60, 80, 100, 0.35)';
+const LABEL_COLOR = 'rgba(38, 52, 61,  0.75)';
+const GRID_COLOR = 'rgba(80, 110, 140, 0.07)';
 const TICK_SMALL = 4;   // half-length minor tick (px)
 const TICK_BIG = 7;   // half-length major tick (px)
 
@@ -1510,6 +1510,8 @@ function openPlotBar(prefillExpr, strokeIdx) {
 	plotBar.classList.remove('hidden');
 	plotInput.focus();
 	plotInput.select();
+	const addFnBtn = document.getElementById('add-fn-btn');
+	if (addFnBtn && editingStrokeIndex === null) addFnBtn.classList.add('active');
 }
 
 function closePlotBar() {
@@ -1518,6 +1520,8 @@ function closePlotBar() {
 	editingStrokeIndex = null;
 	// Remove editing highlight from all cards
 	document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+	const addFnBtn = document.getElementById('add-fn-btn');
+	if (addFnBtn) addFnBtn.classList.remove('active');
 }
 
 function tryPlot() {
@@ -2653,6 +2657,12 @@ canvas.addEventListener('pointerdown', (e) => {
 
 	// Any pointer contact counts as a canvas interaction
 	markInteracted();
+	
+	isPickingColor = false; // They clicked the canvas, force reset
+	const palette = document.getElementById('palette');
+	const brushControl = document.getElementById('brush-control');
+	if (palette) palette.classList.remove('visible');
+	if (brushControl) brushControl.classList.remove('visible');
 
 	const sp = getScreenPoint(e);
 
@@ -2937,10 +2947,70 @@ function setActiveColor(hex) {
 
 // ─── Controls ────────────────────────────────────────────────────────────────
 
-colorSwatch.addEventListener('click', () => colorPicker.click());
-colorPicker.addEventListener('input', (e) => setActiveColor(e.target.value));
-paletteDots.forEach(dot => dot.addEventListener('click', () => setActiveColor(dot.dataset.color)));
-brushSlider.addEventListener('input', (e) => { brushWidth = Number(e.target.value); });
+const palette = document.getElementById('palette');
+const brushControl = document.getElementById('brush-control');
+const colorBtn = document.getElementById('color-btn');
+const brushBtn = document.getElementById('brush-btn');
+let isPickingColor = false;
+
+document.addEventListener('click', (e) => {
+	if (palette && colorBtn && !colorBtn.contains(e.target)) {
+		isPickingColor = false; // They clicked completely outside, safe to reset and dismiss
+		palette.classList.remove('visible');
+	}
+	if (brushControl && brushBtn && !brushBtn.contains(e.target)) brushControl.classList.remove('visible');
+});
+
+if (colorBtn) {
+	colorBtn.addEventListener('click', (e) => {
+		if (e.target.closest('.flyout-panel')) return;
+		palette.classList.toggle('visible');
+		if (brushControl) brushControl.classList.remove('visible');
+	});
+}
+if (brushBtn) {
+	brushBtn.addEventListener('click', (e) => {
+		if (e.target.closest('.flyout-panel')) return;
+		brushControl.classList.toggle('visible');
+		if (palette) palette.classList.remove('visible');
+	});
+}
+
+let activeDotForColorPicker = null;
+
+colorPicker.addEventListener('input', (e) => {
+	if (activeDotForColorPicker) {
+		const val = e.target.value;
+		activeDotForColorPicker.dataset.color = val;
+		activeDotForColorPicker.style.background = val;
+		setActiveColor(val);
+	} else {
+		setActiveColor(e.target.value);
+	}
+});
+
+colorPicker.addEventListener('change', (e) => {
+	if (activeDotForColorPicker) {
+		activeDotForColorPicker = null; // Native picker closed physically, but don't reset isPickingColor yet
+	}
+});
+
+paletteDots.forEach(dot => {
+	dot.addEventListener('click', () => {
+		setActiveColor(dot.dataset.color);
+	});
+	dot.addEventListener('dblclick', () => {
+		isPickingColor = true;
+		activeDotForColorPicker = dot;
+		colorPicker.click();
+	});
+});
+
+ brushSlider.addEventListener('input', (e) => { 
+	brushWidth = Number(e.target.value); 
+	const circle = document.getElementById('brush-icon-circle');
+	if (circle) circle.setAttribute('r', Math.min(8, Math.max(1.5, brushWidth / 2)));
+});
 
 modeDrawBtn.addEventListener('click', () => setMode('draw'));
 modeEraseBtn.addEventListener('click', () => setMode('erase'));
@@ -3069,9 +3139,13 @@ if (paneResizer && leftPane) {
 
 // CSV Upload logic
 document.getElementById('add-fn-btn').addEventListener('click', () => {
-	editingStrokeIndex = null;
-	document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
-	openPlotBar();
+	if (!plotBar.classList.contains('hidden') && editingStrokeIndex === null) {
+		closePlotBar();
+	} else {
+		editingStrokeIndex = null;
+		document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+		openPlotBar();
+	}
 });
 
 if (csvUploadBtn && csvFileInput) {
@@ -3193,6 +3267,8 @@ window.addEventListener('resize', resizeCanvas);
 (function init() {
 	setActiveColor(activeColor);
 	brushSlider.value = brushWidth;
+	const circle = document.getElementById('brush-icon-circle');
+	if (circle) circle.setAttribute('r', Math.min(8, Math.max(1.5, brushWidth / 2)));
 
 	// Initial canvas sizing
 	const wrapper = canvas.parentElement;
