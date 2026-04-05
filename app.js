@@ -51,6 +51,7 @@ let hoveredSegment = null; // { stroke, seg, si, segCount, t } | null
 let hoveredStrokeIndex = null; // index into strokes[], driven by eq card hover
 let continuationTarget = null; // { strokeIdx, end: 'first'|'last', point: {x,y} } | null
 let editingStrokeIndex = null; // index of stroke being edited via double-click
+let isPartialErasing = false; // true while pointer is held down in partial-erase mode
 
 let undoStack = []; // array of strokes[] snapshots
 let redoStack = [];
@@ -97,6 +98,10 @@ const plotBar = document.getElementById('plot-bar');
 const plotInput = document.getElementById('plot-input');
 const plotBtn = document.getElementById('plot-btn');
 const plotCloseBtn = document.getElementById('plot-close-btn');
+
+const exportCanvasBtn = document.getElementById('export-canvas-btn');
+const importCanvasBtn = document.getElementById('import-canvas-btn');
+const importCanvasInput = document.getElementById('import-canvas-input');
 
 // ─── History ─────────────────────────────────────────────────────────────────
 
@@ -2572,7 +2577,9 @@ function erasePartialAt(sx, sy) {
 	}
 
 	if (changed) {
-		pushHistory();
+		// Only push history if this call is NOT part of an active pointer-hold
+		// session. During a session, history was already pushed once on pointerdown.
+		if (!isPartialErasing) pushHistory();
 		strokes = newStrokes;
 		strokes.forEach(stroke => {
 			// Re-run the full geometry pipeline for potentially new segments
@@ -2697,7 +2704,15 @@ canvas.addEventListener('pointerdown', (e) => {
 		continuationTarget = null;
 		redraw();
 	} else if (mode === 'erase') {
-		eraseAt(sp.x, sp.y);
+		if (eraseMode === 'partial') {
+			// Push one history snapshot at the start of the drag session.
+			// erasePartialAt() will NOT call pushHistory() during the drag.
+			isPartialErasing = true;
+			pushHistory();
+			erasePartialAt(sp.x, sp.y);
+		} else {
+			eraseAt(sp.x, sp.y);
+		}
 	} else if (mode === 'pan') {
 		if (activePointers.size === 1) {
 			panStart = sp;
@@ -2894,6 +2909,9 @@ canvas.addEventListener('pointerup', (e) => {
 			canvas.classList.remove('panning');
 		}
 	}
+
+	// End any active partial-erase session so future pointerdowns get a fresh snapshot
+	if (isPartialErasing) isPartialErasing = false;
 });
 
 canvas.addEventListener('pointercancel', (e) => {
@@ -2905,6 +2923,7 @@ canvas.addEventListener('pointercancel', (e) => {
 	panStart = null;
 	panOffsetStart = null;
 	canvas.classList.remove('panning');
+	isPartialErasing = false;
 	redraw();
 });
 
@@ -3031,15 +3050,35 @@ zoomResetBtn.addEventListener('click', () => {
 });
 
 document.getElementById('export-csv-btn').addEventListener('click', exportLastStrokeAsCSV);
+document.getElementById('export-canvas-btn').addEventListener('click', exportCanvas);
+document.getElementById('import-canvas-btn').addEventListener('click', () => {
+	document.getElementById('import-canvas-input').click();
+});
+document.getElementById('import-canvas-input').addEventListener('change', (e) => {
+	const file = e.target.files[0];
+	if (file) importCanvas(file);
+	e.target.value = '';
+});
 
 undoBtn.addEventListener('click', () => {
-	if (strokes.length === 0) return;
-	if (editingStrokeIndex === strokes.length - 1) closePlotBar();
-	strokes.pop();
-	updateStrokeCount();
-	updateHint();
-	renderEquationPanel();   // Step 3.2
-	redraw();
+	if (undoStack.length === 0) return;
+	redoStack.push(JSON.parse(JSON.stringify(strokes)));
+	if (redoStack.length > MAX_HISTORY) redoStack.shift();
+	if (editingStrokeIndex !== null && editingStrokeIndex >= undoStack[undoStack.length - 1].length) {
+		closePlotBar();
+	}
+	const snapshot = undoStack.pop();
+	restoreSnapshot(snapshot);
+	updateHistoryButtons();
+});
+
+redoBtn.addEventListener('click', () => {
+	if (redoStack.length === 0) return;
+	undoStack.push(JSON.parse(JSON.stringify(strokes)));
+	if (undoStack.length > MAX_HISTORY) undoStack.shift();
+	const snapshot = redoStack.pop();
+	restoreSnapshot(snapshot);
+	updateHistoryButtons();
 });
 
 clearBtn.addEventListener('click', () => {
@@ -3238,6 +3277,11 @@ document.addEventListener('keydown', (e) => {
 		e.preventDefault();
 		undoBtn.click();
 	}
+	// Redo
+	if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) {
+		e.preventDefault();
+		redoBtn.click();
+	}
 	// Mode shortcuts
 	if (!e.ctrlKey && !e.metaKey && !e.altKey) {
 		switch (e.key.toLowerCase()) {
@@ -3311,15 +3355,129 @@ function getStrokes() {
 	return JSON.parse(JSON.stringify(strokes));
 }
 
+function exportCanvas() {
+	if (strokes.length === 0) return;
+	const payload = strokes.map(s => {
+		const entry = {
+			color: s.color,
+			width: s.width,
+			points: s.points.filter(p => isFinite(p.x) && isFinite(p.y)),
+		};
+		if (s.isCSV)      entry.isCSV      = true;
+		if (s.isPlotted)  entry.isPlotted  = true;
+		if (s.plottedRaw) entry.plottedRaw = s.plottedRaw;
+		return entry;
+	});
+	const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+	const a = document.createElement('a');
+	a.href = URL.createObjectURL(blob);
+	a.download = 'canvas.json';
+	a.click();
+	URL.revokeObjectURL(a.href);
+}
+
+function importCanvas(file) {
+	const reader = new FileReader();
+	reader.onload = (e) => {
+		let payload;
+		try {
+			payload = JSON.parse(e.target.result);
+		} catch {
+			console.warn('[Draw2Function] importCanvas: invalid JSON.');
+			return;
+		}
+		if (!Array.isArray(payload) || payload.length === 0) {
+			console.warn('[Draw2Function] importCanvas: empty or non-array payload.');
+			return;
+		}
+
+		// Snapshot current state before merging so one undo reverts the import.
+		pushHistory();
+
+		for (const entry of payload) {
+			if (!Array.isArray(entry.points) || entry.points.length === 0) continue;
+			const s = {
+				color: entry.color || '#515f74',
+				width: typeof entry.width === 'number' ? entry.width : 3,
+				points: entry.points.filter(p => isFinite(p.x) && isFinite(p.y)),
+			};
+			if (!s.points.length) continue;
+
+			if (entry.isPlotted && entry.plottedRaw) {
+				const parsed = parseExpressionInput(entry.plottedRaw);
+				if (parsed) {
+					const rebuilt = buildPlottedStroke(parsed, s.color, s.width);
+					if (rebuilt) {
+						// Bypass commitPlottedStroke (it calls pushHistory internally).
+						// Run the pipeline manually and append directly to strokes[].
+						normalizeStroke(rebuilt);
+						resampleStroke(rebuilt);
+						buildCatmullRomSpline(rebuilt);
+						classifyCurve(rebuilt);
+						recognizeExplicitForm(rebuilt);
+						rebuilt.explicitForm = { type: 'plotted', eq: entry.plottedRaw, rmse: 0, raw: entry.plottedRaw };
+						buildSnappedPoints(rebuilt);
+						rebuilt.equationStrings = { explicit: entry.plottedRaw, x: null, y: null, note: '' };
+						strokes.push(rebuilt);
+						continue;
+					}
+				}
+			}
+
+			if (entry.isCSV) {
+				s.isCSV = true;
+				normalizeStroke(s);
+				buildCSVSamples(s);
+				buildCatmullRomSpline(s);
+				assertSplineInterpolates(s);
+			} else {
+				normalizeStroke(s);
+				resampleStroke(s);
+				buildCatmullRomSpline(s);
+			}
+			classifyCurve(s);
+			recognizeExplicitForm(s);
+			buildSnappedPoints(s);
+			generateEquationStrings(s);
+			strokes.push(s);
+		}
+
+		updateStrokeCount();
+		updateHint();
+		renderEquationPanel();
+		redraw();
+	};
+	reader.readAsText(file);
+}
+
 function exportLastStrokeAsCSV() {
 	const stroke = strokes[strokes.length - 1];
-	if (!stroke || stroke.isCSV) return;
-	const rows = stroke.points.map(p => `${p.x.toFixed(6)},${(-p.y).toFixed(6)}`);
+	if (!stroke) return;
+
+	// Priority order for export points:
+	// 1. snappedPoints — mathematically exact fitted curve (parabola, line, etc.)
+	// 2. points        — raw world-space points (hand-drawn or CSV original)
+	// For CSV strokes, snappedPoints holds the recognized curve if snap is on;
+	// otherwise fall back to the original CSV input points.
+	const exportPts = (stroke.snapped && stroke.snappedPoints && stroke.snappedPoints.length > 0)
+		? stroke.snappedPoints
+		: stroke.points;
+
+	if (!exportPts || exportPts.length === 0) return;
+
+	// Filter out any non-finite points defensively
+	const validPts = exportPts.filter(p => isFinite(p.x) && isFinite(p.y));
+	if (validPts.length === 0) return;
+
+	// World y is screen-down; CSV convention is math-up, so negate y on export
+	const rows = validPts.map(p => `${p.x.toFixed(6)},${(-p.y).toFixed(6)}`);
+
 	const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
 	const a = document.createElement('a');
 	a.href = URL.createObjectURL(blob);
 	a.download = 'stroke.csv';
 	a.click();
+	URL.revokeObjectURL(a.href); // release memory
 }
 
 /**

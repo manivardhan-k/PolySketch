@@ -122,13 +122,35 @@ body {
 
 .floating-island {
   position: absolute;
-  background: var(--surface-container-lowest);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid var(--ghost-border);
-  box-shadow: var(--shadow-sm);
+  background: rgba(246, 250, 254, 0.55);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow:
+    0 2px 8px rgba(60, 80, 100, 0.10),
+    0 1px 2px rgba(60, 80, 100, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
   z-index: 10;
   border-radius: var(--radius-xl);
+  transform: translateY(0px);
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease,
+    backdrop-filter 0.25s ease;
+}
+
+.floating-island:hover {
+  background: rgba(246, 250, 254, 0.75);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border: 1px solid rgba(255, 255, 255, 0.70);
+  box-shadow:
+    0 8px 28px rgba(60, 80, 100, 0.16),
+    0 2px 6px rgba(60, 80, 100, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.80);
+  transform: translateY(-2px);
 }
 
 /* 1. App Name Chip */
@@ -138,37 +160,53 @@ body {
   padding: 12px 18px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   pointer-events: auto;
+  background: rgba(246, 250, 254, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.52);
+  box-shadow:
+    0 2px 10px rgba(60, 80, 100, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.60);
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease;
 }
 
-#app-name-chip .pane-logo-mark {
-  background: var(--text-primary);
-  color: var(--surface);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+#app-name-chip:hover {
+  background: rgba(246, 250, 254, 0.82);
+  border-color: rgba(255, 255, 255, 0.75);
+  box-shadow:
+    0 6px 20px rgba(60, 80, 100, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  transform: translateY(-2px);
+}
+
+.pane-logo-mark {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pane-logo-mark svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 #app-name-chip .pane-logo-text {
   font-family: var(--font-head);
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 18px;
+  font-weight: 1000;
   color: var(--text-primary);
   letter-spacing: -0.02em;
 }
 
 #app-name-chip .pane-logo-text span {
   font-weight: 500;
-}
-
-.version-tag {
-  background: var(--surface-container-low);
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-left: 6px;
-  font-family: var(--font-mono);
 }
 
 /* 2. Left Toolbar */
@@ -182,6 +220,27 @@ body {
   gap: 12px;
   pointer-events: auto;
   border-radius: 40px;
+  background: rgba(240, 246, 252, 0.60);
+  border: 1px solid rgba(255, 255, 255, 0.50);
+  box-shadow:
+    0 2px 10px rgba(60, 80, 100, 0.10),
+    0 1px 3px rgba(60, 80, 100, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.58);
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease;
+}
+
+#toolbar-left:hover {
+  background: rgba(240, 246, 252, 0.80);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 8px 26px rgba(60, 80, 100, 0.15),
+    0 2px 6px rgba(60, 80, 100, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  transform: translateY(-2px);
 }
 
 /* Right Group Container (dynamic anchoring) */
@@ -205,13 +264,33 @@ body {
 /* 3. Right Toolbar */
 #toolbar-right {
   position: relative;
-  /* remove absolute from original */
   display: flex;
   flex-direction: column;
   align-items: center;
   padding: 12px 6px;
   gap: 12px;
   border-radius: 40px;
+  background: rgba(240, 246, 252, 0.60);
+  border: 1px solid rgba(255, 255, 255, 0.50);
+  box-shadow:
+    0 2px 10px rgba(60, 80, 100, 0.10),
+    0 1px 3px rgba(60, 80, 100, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.58);
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease;
+}
+
+#toolbar-right:hover {
+  background: rgba(240, 246, 252, 0.80);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 8px 26px rgba(60, 80, 100, 0.15),
+    0 2px 6px rgba(60, 80, 100, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  transform: translateY(-2px);
 }
 
 /* Shared Pill Toolbar Elements */
@@ -244,19 +323,34 @@ body {
   left: 100%;
   margin-left: 10px;
   top: 50px;
-  /* roughly align */
   display: flex;
   flex-direction: row;
   align-items: center;
   gap: 4px;
-  background: var(--surface-container-lowest);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid var(--ghost-border);
+  background: rgba(240, 246, 252, 0.62);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.50);
   padding: 6px;
   border-radius: 20px;
-  box-shadow: var(--shadow-sm);
+  box-shadow:
+    0 2px 8px rgba(60, 80, 100, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
   z-index: 20;
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease;
+}
+
+#erase-submode:hover {
+  background: rgba(240, 246, 252, 0.82);
+  border-color: rgba(255, 255, 255, 0.70);
+  box-shadow:
+    0 6px 18px rgba(60, 80, 100, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.80);
+  transform: translateY(-2px);
 }
 
 /* Flyouts */
@@ -268,16 +362,31 @@ body {
   flex-direction: row;
   align-items: center;
   gap: 4px;
-  background: var(--surface-container-lowest);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid var(--ghost-border);
+  background: rgba(240, 246, 252, 0.62);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.50);
   padding: 8px;
   border-radius: 20px;
-  box-shadow: var(--shadow-sm);
+  box-shadow:
+    0 2px 8px rgba(60, 80, 100, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
   z-index: 20;
   pointer-events: auto;
-  /* Allow interactions within flyouts */
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease;
+}
+
+.flyout-panel:hover {
+  background: rgba(240, 246, 252, 0.82);
+  border-color: rgba(255, 255, 255, 0.70);
+  box-shadow:
+    0 6px 18px rgba(60, 80, 100, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.80);
+  transform: translateY(-2px);
 }
 
 .flyout-panel.visible {
@@ -309,7 +418,18 @@ body {
   z-index: 10;
   height: 100%;
   background: transparent;
+  border: none;
+  box-shadow: none;
   flex-shrink: 0;
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease;
+}
+
+#right-pane-container:not(.collapsed):hover {
+  transform: translateY(-2px);
 }
 
 #right-pane {
@@ -317,19 +437,30 @@ body {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--surface-container-lowest);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  outline: 1px solid var(--ghost-border);
+  background: rgba(243, 248, 253, 0.58);
+  backdrop-filter: blur(26px);
+  -webkit-backdrop-filter: blur(26px);
+  border: 1px solid rgba(255, 255, 255, 0.48);
+  box-shadow:
+    0 2px 12px rgba(60, 80, 100, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
   border-radius: var(--radius-xl);
   overflow: hidden;
   flex-shrink: 0;
-  transition: width 0.28s ease-out;
+  transition: width 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+#right-pane:hover {
+  background: rgba(243, 248, 253, 0.76);
+  border-color: rgba(255, 255, 255, 0.68);
+  box-shadow:
+    0 8px 28px rgba(60, 80, 100, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.78);
 }
 
 #right-pane-container.collapsed #right-pane {
-  width: 0 !important;
-  outline: none;
+  border: none;
+  box-shadow: none;
 }
 
 /* ── Resizer ── */
@@ -411,6 +542,7 @@ body {
   animation: fadeInToggleRight 0.3s ease forwards;
 }
 
+
 #toggle-right-pane:hover {
   color: var(--text-primary);
   background: var(--surface-container-low);
@@ -438,14 +570,14 @@ body {
 
 .pane-title {
   font-family: var(--font-head);
-  font-size: 16px;
+  font-size: 20px;
   font-weight: 700;
   color: var(--text-primary);
 }
 
 .pane-subtitle {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.05em;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -642,9 +774,11 @@ body {
 }
 
 #add-fn-btn:hover {
-  background: rgba(81, 95, 116, 0.06);
-  border-color: var(--accent-light);
-  color: var(--accent);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  background-color: rgba(255, 255, 255, 0.2);
+  /* subtle glass highlight */
+  border: 1px solid var(--ghost-border-hover);
 }
 
 /* ===================================================
@@ -817,19 +951,19 @@ body {
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.14s ease-out, color 0.14s ease-out,
-    outline-color 0.14s ease-out, transform 0.14s ease-out,
-    box-shadow 0.14s ease-out;
+  transition: background 0.18s ease-out, color 0.18s ease-out,
+    outline-color 0.18s ease-out, transform 0.18s ease-out,
+    box-shadow 0.18s ease-out;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
 .tool-btn:hover {
-  background: rgba(81, 95, 116, 0.08);
+  background: rgba(255, 255, 255, 0.2);
   outline-color: var(--ghost-border);
   color: var(--text-primary);
-  transform: scale(1.02);
-  box-shadow: var(--shadow-sm);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 }
 
 .tool-btn:active {
@@ -864,11 +998,11 @@ body {
 }
 
 .tool-btn--mode:hover {
-  background: rgba(81, 95, 116, 0.07);
+  background: rgba(255, 255, 255, 0.2);
   color: var(--text-primary);
   outline-color: var(--ghost-border);
-  transform: scale(1.02);
-  box-shadow: none;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 }
 
 .tool-btn--mode.active {
@@ -925,11 +1059,11 @@ body {
 }
 
 .tool-btn--erase-sub:hover {
-  background: rgba(154, 74, 42, 0.07);
+  background: rgba(255, 220, 180, 0.15);
   color: var(--text-primary);
   outline-color: var(--ghost-border);
-  transform: scale(1.02);
-  box-shadow: none;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 }
 
 .tool-btn--erase-sub.active {
@@ -940,10 +1074,45 @@ body {
 }
 
 .tool-btn--danger:hover {
-  background: rgba(192, 57, 43, 0.08);
-  outline-color: rgba(192, 57, 43, 0.2);
+  background: rgba(192, 57, 43, 0.15);
+  outline-color: rgba(192, 57, 43, 0.35);
   color: var(--danger);
-  box-shadow: none;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(192, 57, 43, 0.3);
+}
+
+/* Undo / Redo — blue tint */
+#undo-btn:hover,
+#redo-btn:hover {
+  background: rgba(81, 130, 200, 0.15);
+  outline-color: rgba(81, 130, 200, 0.3);
+  color: #4a7fc1;
+}
+
+/* CSV import/export — green tint */
+#csv-upload-btn:hover,
+#export-csv-btn:hover {
+  background: rgba(40, 160, 100, 0.15);
+  outline-color: rgba(40, 160, 100, 0.3);
+  color: #28a064;
+}
+
+/* Canvas import/export — teal tint */
+#import-canvas-btn:hover,
+#export-canvas-btn:hover {
+  background: rgba(20, 140, 140, 0.15);
+  outline-color: rgba(20, 140, 140, 0.3);
+  color: #148c8c;
+}
+
+/* Status bar zoom buttons */
+.status-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: var(--text-primary);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  transition: background 0.18s ease-out, color 0.18s ease-out,
+    transform 0.18s ease-out, box-shadow 0.18s ease-out;
 }
 
 /* ===================================================
@@ -971,7 +1140,7 @@ body {
 }
 
 #drawing-canvas.mode-erase {
-  cursor: cell;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' stroke='%23455368' stroke-width='1.5' fill='white' opacity='0.9'/%3E%3Ccircle cx='12' cy='12' r='1.5' fill='%23455368' opacity='0.9'/%3E%3C/svg%3E") 12 12, cell;
 }
 
 #drawing-canvas.mode-erase-partial {
@@ -1132,17 +1301,38 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  background: var(--surface-glass);
+  background: rgba(240, 246, 252, 0.60);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  outline: 1px solid var(--ghost-border-hover);
-  border: none;
+  border: 1px solid rgba(255, 255, 255, 0.50);
   border-radius: var(--radius-xl);
-  padding: 10px 14px;
-  box-shadow: var(--shadow-md);
+  padding: 8px 14px;
+  box-shadow:
+    0 2px 10px rgba(60, 80, 100, 0.10),
+    0 1px 3px rgba(60, 80, 100, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.58);
   z-index: 20;
   min-width: 420px;
   animation: plotBarEnter 0.18s ease forwards;
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease;
+}
+
+#plot-bar:hover {
+  background: rgba(240, 246, 252, 0.80);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 8px 26px rgba(60, 80, 100, 0.15),
+    0 2px 6px rgba(60, 80, 100, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  transform: translateX(-50%) translateY(-2px);
+}
+
+#plot-bar.hidden {
+  display: none;
 }
 
 #plot-bar.hidden {
@@ -1166,11 +1356,12 @@ body {
   border: none;
   outline: none;
   font-family: var(--font-mono);
-  font-size: 16px;
+  font-size: 14px;
   color: var(--text-primary);
   caret-color: var(--accent);
   min-width: 240px;
-  padding: 4px 0;
+  height: auto;
+  padding: 2px 0;
 }
 
 #plot-input::placeholder {

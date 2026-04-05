@@ -45,11 +45,20 @@
           <input id="plot-input" type="text" placeholder="y = x^2   or   x = y^2 - 1" spellcheck="false"
             autocomplete="off" />
           <button id="plot-btn" title="Plot (Enter)">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
               stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="20 12 20 22 4 22 4 12" />
-              <polyline points="22 7 12 2 2 7" />
-              <line x1="12" y1="2" x2="12" y2="22" />
+              <!-- X/Y axes -->
+              <line x1="3" y1="21" x2="21" y2="21" />
+              <line x1="3" y1="21" x2="3" y2="3" />
+
+              <!-- Sample points / strokes -->
+              <circle cx="6" cy="15" r="1.2" fill="currentColor" />
+              <circle cx="10" cy="10" r="1.2" fill="currentColor" />
+              <circle cx="14" cy="13" r="1.2" fill="currentColor" />
+              <circle cx="18" cy="7" r="1.2" fill="currentColor" />
+
+              <!-- Line connecting points -->
+              <polyline points="6,15 10,10 14,13 18,7" stroke="currentColor" fill="none" />
             </svg>
             Plot
           </button>
@@ -68,8 +77,18 @@
 
     <!-- 1. App Name Chip -->
     <div id="app-name-chip" class="floating-island">
-      <div class="pane-logo-mark"> ƒ </div>
-      <span class="pane-logo-text">Math<span>Canvas</span> <span class="version-tag">V1.2</span></span>
+      <div class="pane-logo-mark">
+        <!-- Replace ƒ with the new SVG -->
+        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path
+            d="M12.1873 4.14049C11.2229 3.41714 9.84236 4.0695 9.78883 5.27389L9.71211 7H12C12.5523 7 13 7.44772 13 8C13 8.55228 12.5523 9 12 9H9.62322L9.22988 17.8501C9.0996 20.7815 5.63681 22.261 3.42857 20.3287L3.34151 20.2526C2.92587 19.8889 2.88375 19.2571 3.24743 18.8415C3.61112 18.4259 4.24288 18.3837 4.65852 18.7474L4.74558 18.8236C5.69197 19.6517 7.17602 19.0176 7.23186 17.7613L7.62125 9H6C5.44772 9 5 8.55228 5 8C5 7.44772 5.44772 7 6 7H7.71014L7.7908 5.18509C7.9157 2.37483 11.1369 0.852675 13.3873 2.54049L13.6 2.69999C14.0418 3.03136 14.1314 3.65817 13.8 4.09999C13.4686 4.54182 12.8418 4.63136 12.4 4.29999L12.1873 4.14049Z"
+            fill="#212121" />
+          <path
+            d="M13.082 13.0462C13.3348 12.9071 13.6525 13.0103 13.7754 13.2714L14.5879 14.9979L11.2928 18.2929C10.9023 18.6834 10.9023 19.3166 11.2928 19.7071C11.6834 20.0977 12.3165 20.0977 12.707 19.7071L15.493 16.9212L16.2729 18.5786C16.9676 20.0548 18.8673 20.4808 20.1259 19.4425L20.6363 19.0214C21.0623 18.6699 21.1228 18.0397 20.7713 17.6136C20.4198 17.1876 19.7896 17.1272 19.3636 17.4787L18.8531 17.8998C18.6014 18.1074 18.2215 18.0222 18.0825 17.727L16.996 15.4182L19.707 12.7071C20.0976 12.3166 20.0976 11.6834 19.707 11.2929C19.3165 10.9024 18.6834 10.9024 18.2928 11.2929L16.0909 13.4948L15.585 12.4198C14.9708 11.1144 13.3822 10.5985 12.1182 11.2937L11.518 11.6238C11.0341 11.89 10.8576 12.498 11.1237 12.982C11.3899 13.4659 11.998 13.6424 12.4819 13.3762L13.082 13.0462Z"
+            fill="#212121" />
+        </svg>
+      </div>
+      <span class="pane-logo-text">Poly<span>Sketch</span>
     </div>
 
     <!-- 2. Left Toolbar -->
@@ -194,12 +213,12 @@
 
         <div class="toolbar-sep-horizontal"></div>
 
-        <button id="csv-upload-btn" class="tool-btn tool-btn--mode" title="Upload CSV points" aria-label="Upload CSV">
+        <button id="csv-upload-btn" class="tool-btn tool-btn--mode" title="Import CSV points" aria-label="Import CSV">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
             stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="17 8 12 3 7 8" />
-            <line x1="12" y1="3" x2="12" y2="15" />
+            <line x1="12" y1="3" x2="12" y2="14" />
+            <polyline points="7 10 12 15 17 10" />
           </svg>
         </button>
         <input type="file" id="csv-file-input" accept=".csv" style="display: none;" />
@@ -209,18 +228,38 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
             stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <polyline points="7 10 12 15 17 10" />
-            <line x1="12" y1="15" x2="12" y2="3" />
+            <line x1="12" y1="14" x2="12" y2="3" />
+            <polyline points="7 8 12 3 17 8" />
           </svg>
         </button>
 
         <div class="toolbar-sep-horizontal"></div>
 
-        <!-- Zoom options moved to status bar -->
+        <button id="import-canvas-btn" class="tool-btn tool-btn--mode" title="Import canvas from JSON"
+          aria-label="Import canvas JSON">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="12" x2="12" y2="21" />
+            <polyline points="9 18 12 21 15 18" />
+            <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
+          </svg>
+        </button>
+        <input type="file" id="import-canvas-input" accept=".json" style="display: none;" />
+
+        <button id="export-canvas-btn" class="tool-btn tool-btn--mode" title="Export canvas as JSON"
+          aria-label="Export canvas JSON">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="16 16 12 12 8 16" />
+            <line x1="12" y1="12" x2="12" y2="21" />
+            <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
+          </svg>
+        </button>
+
       </div>
 
       <!-- Right Pane -->
-      <div id="right-pane-container" class="floating-island pane-container">
+      <div id="right-pane-container" class="pane-container">
         <div id="right-pane-resizer" title="Drag to resize"></div>
 
         <button id="toggle-right-pane" aria-label="Toggle equations pane" title="Toggle Equations">
@@ -233,7 +272,7 @@
         <div id="right-pane">
           <div id="right-header">
             <h2 class="pane-title">Equations</h2>
-            <span class="pane-subtitle">LIVE STRUCTURE</span>
+            <span class="pane-subtitle">Dynamic calculations</span>
           </div>
 
           <div id="equation-list">
@@ -301,7 +340,6 @@
 
   <script src="app.js"></script>
   <script>
-    // ── Right-pane collapse/expand (mirrors left-pane pattern) ───────────────
     (function () {
       const container = document.getElementById('right-pane-container');
       const pane = document.getElementById('right-pane');
@@ -310,46 +348,57 @@
 
       const SOFT_COLLAPSE = 150;
       const HARD_COLLAPSE = 60;
+      const DEFAULT_WIDTH = 300;
       let isResizing = false;
 
-      toggleBtn.addEventListener('click', () => {
-        container.classList.remove('collapsed');
-        pane.style.transition = 'width 0.3s ease-out';
-        pane.style.width = '300px';
-        setTimeout(() => { pane.style.transition = ''; }, 300);
-      });
+      // ── Collapse: record current width, animate to 0 via inline style ──────
+      function collapse() {
+        const current = pane.getBoundingClientRect().width;
+        pane.style.transition = 'width 0.35s cubic-bezier(0.4, 0, 0.2, 1)';
+        pane.style.width = '0px';
+        container.classList.add('collapsed');
+      }
 
+      // ── Expand: animate from 0 → lastOpenWidth ──────────────────────────────
+      function expand() {
+        container.classList.remove('collapsed');
+        requestAnimationFrame(() => {
+          pane.style.transition = 'width 0.35s cubic-bezier(0.4, 0, 0.2, 1)';
+          pane.style.width = DEFAULT_WIDTH + 'px';
+        });
+      }
+
+      toggleBtn.addEventListener('click', expand);
+
+      // ── Drag-to-resize ───────────────────────────────────────────────────────
       resizer.addEventListener('pointerdown', (e) => {
         isResizing = true;
         resizer.setPointerCapture(e.pointerId);
         document.body.style.cursor = 'col-resize';
         document.body.style.userSelect = 'none';
-        pane.style.transition = 'none';
+        pane.style.transition = 'none'; // instant tracking during drag
         resizer.classList.add('dragging');
       });
 
       resizer.addEventListener('pointermove', (e) => {
         if (!isResizing) return;
         const maxW = window.innerWidth - 60;
-        // Right pane width = distance from pointer to right edge of viewport, minus the 24px right offset
-        let newWidth = Math.min(Math.max((window.innerWidth - 24) - e.clientX, 0), maxW);
+        const newWidth = Math.min(Math.max((window.innerWidth - 24) - e.clientX, 0), maxW);
 
         if (newWidth <= HARD_COLLAPSE) {
-          pane.style.transition = 'width 0.25s ease-out';
-          container.classList.add('collapsed');
-          pane.style.width = '0px';
+          // Hard threshold — end drag and animate collapse
           isResizing = false;
           resizer.releasePointerCapture(e.pointerId);
           document.body.style.cursor = '';
           document.body.style.userSelect = '';
           resizer.classList.remove('dragging');
-          setTimeout(() => { pane.style.transition = ''; }, 250);
+          collapse();
         } else {
           pane.style.width = newWidth + 'px';
         }
       });
 
-      const stopResize = (e) => {
+      function stopResize(e) {
         if (!isResizing) return;
         isResizing = false;
         resizer.releasePointerCapture(e.pointerId);
@@ -359,14 +408,11 @@
 
         const w = pane.getBoundingClientRect().width;
         if (w < SOFT_COLLAPSE) {
-          pane.style.transition = 'width 0.3s ease-out';
-          container.classList.add('collapsed');
-          pane.style.width = '0px';
-          setTimeout(() => { pane.style.transition = ''; }, 300);
+          collapse();
         } else {
           pane.style.transition = '';
         }
-      };
+      }
 
       resizer.addEventListener('pointerup', stopResize);
       resizer.addEventListener('pointercancel', stopResize);
