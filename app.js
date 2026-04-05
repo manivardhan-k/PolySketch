@@ -2692,11 +2692,24 @@ canvas.addEventListener('pointerdown', (e) => {
 				? targetStroke.snappedPoints
 				: targetStroke.points;
 			const snapPoint = ep.end === 'first' ? snapPts[0] : snapPts[snapPts.length - 1];
+
+			// Determine which RAW endpoint the snap point is closest to.
+			// buildSnappedPoints orders snappedPoints by x (xMin→xMax) regardless of the
+			// original drawing direction, so snapped 'last' may correspond to raw 'first'
+			// (e.g. when the stroke was drawn right-to-left). Using the snapped ep.end
+			// directly for trimming would strip the wrong side and create a path jump.
+			const rawPtsForSnap = targetStroke.points;
+			const rawFirst = rawPtsForSnap[0];
+			const rawLast = rawPtsForSnap[rawPtsForSnap.length - 1];
+			const dFirst = Math.hypot(snapPoint.x - rawFirst.x, snapPoint.y - rawFirst.y);
+			const dLast  = Math.hypot(snapPoint.x - rawLast.x,  snapPoint.y - rawLast.y);
+			const rawEnd = dFirst <= dLast ? 'first' : 'last';
+
 			currentStroke = {
 				color: targetStroke.color,
 				width: targetStroke.width,
 				points: [snapPoint],
-				_continueFrom: { ...ep, point: snapPoint },
+				_continueFrom: { ...ep, point: snapPoint, rawEnd },
 			};
 		} else {
 			currentStroke = { color: activeColor, width: brushWidth, points: [wp] };
@@ -2849,7 +2862,7 @@ canvas.addEventListener('pointerup', (e) => {
 			if (currentStroke._continueFrom) {
 				// ── Merge with existing stroke ──
 				pushHistory();
-				const { strokeIdx, end } = currentStroke._continueFrom;
+				const { strokeIdx, rawEnd } = currentStroke._continueFrom;
 				const target = strokes[strokeIdx];
 
 				// New points drawn — drop the seed (index 0) which duplicates the snap point
@@ -2857,11 +2870,16 @@ canvas.addEventListener('pointerup', (e) => {
 				if (newPts.length === 0) {
 					// Nothing drawn, abort
 				} else {
-					// Build merged point array with NO duplicate at the seam
+					// Build merged point array with NO duplicate at the seam.
+					// Use rawEnd (not the snapped ep.end) to determine which side of the raw
+					// stroke.points array to trim. rawEnd reflects true geometric proximity
+					// to the snap point; the snapped ep.end can be inverted relative to the
+					// raw order when buildSnappedPoints reorders points by x (xMin→xMax)
+					// while the stroke was drawn in the opposite direction.
 					// Also strip 2 points from the target boundary to eliminate near-duplicates
-					// that confuse the Catmull-Rom phantom tangent calculation
+					// that confuse the Catmull-Rom phantom tangent calculation.
 					const STRIP = 2;
-					if (end === 'first') {
+					if (rawEnd === 'first') {
 						const trimmed = target.points.slice(STRIP);
 						target.points = [...newPts.reverse(), ...trimmed];
 					} else {
