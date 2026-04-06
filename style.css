@@ -654,6 +654,7 @@ body {
   overflow: hidden;
   transition: background 0.18s ease-out, outline-color 0.18s ease-out, box-shadow 0.18s ease-out;
   cursor: default;
+  user-select: none;
   flex-shrink: 0;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);

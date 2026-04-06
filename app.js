@@ -53,6 +53,10 @@ let continuationTarget = null; // { strokeIdx, end: 'first'|'last', point: {x,y}
 let editingStrokeIndex = null; // index of stroke being edited via double-click
 let isPartialErasing = false; // true while pointer is held down in partial-erase mode
 
+let dimOpacity = 1.0;
+let dimOpacityTarget = 1.0;
+let dimAnimHandle = null;
+
 let undoStack = []; // array of strokes[] snapshots
 let redoStack = [];
 const MAX_HISTORY = 50;
@@ -613,18 +617,24 @@ function renderEndpointIndicators() {
 /**
  * Clear and redraw everything in the correct order:
  * 1. Dynamic grid  2. Axes & labels  3. Strokes
- *
- * Rendering dispatch:
- *   CSV strokes  → renderSplineCurve (interpolating spline) + renderCSVDots
- *   Drawn strokes → renderStroke (raw quadratic-Bézier — approximate is fine)
  */
 function redraw() {
 	ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+	// Always full opacity — never dimmed
+	ctx.globalAlpha = 1.0;
 	drawGrid();
 	drawAxes();
 
-	for (const stroke of strokes) {
+	// Now draw strokes, applying dim only to non-focused strokes
+	const focusIdx = hoveredStrokeIndex; // hover only — selection handled separately
+	const isAnyHovered = focusIdx !== null;
+
+	for (let i = 0; i < strokes.length; i++) {
+		const isFocused = (i === focusIdx);
+		ctx.globalAlpha = (isAnyHovered && !isFocused) ? dimOpacity : 1.0;
+
+		const stroke = strokes[i];
 		if (stroke.snapped && stroke.snappedPoints) {
 			renderSnappedStroke(stroke);
 		} else if (stroke.isCSV) {
@@ -635,75 +645,16 @@ function redraw() {
 		}
 	}
 
-	// Highlight stroke hovered via eq card — thin white shadow offset
-	if (hoveredStrokeIndex !== null && strokes[hoveredStrokeIndex]) {
-		const stroke = strokes[hoveredStrokeIndex];
-
-		ctx.save();
-		ctx.translate(xOffset + 2, yOffset + 2); // offset = shadow direction
-		ctx.scale(scale, scale);
-		ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-		ctx.lineWidth = stroke.width / scale;
-		ctx.shadowColor = 'rgba(255,255,255,0.55)';
-		ctx.shadowBlur = 6;
-		ctx.lineCap = 'round';
-		ctx.lineJoin = 'round';
-		ctx.setLineDash([]);
-
-		if (stroke.snapped && stroke.snappedPoints) {
-			ctx.beginPath();
-			stroke.snappedPoints.forEach((p, i) => i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y));
-			ctx.stroke();
-		} else if (stroke.isCSV && stroke.spline) {
-			ctx.beginPath();
-			let first = true;
-			for (const seg of stroke.spline.segments) {
-				for (let i = 0; i <= 60; i++) {
-					const u = i / 60;
-					const x = evaluatePolynomial(seg.ax, u);
-					const y = evaluatePolynomial(seg.ay, u);
-					first ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-					first = false;
-				}
-			}
-			ctx.stroke();
-		} else if (stroke.points.length >= 2) {
-			ctx.beginPath();
-			ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
-			stroke.points.forEach(p => ctx.lineTo(p.x, p.y));
-			ctx.stroke();
-		}
-
-		ctx.restore();
-	}
-
-	// Highlight hovered segment on top
-	if (hoveredSegment) {
-		const seg = hoveredSegment.seg;
-		ctx.save();
-		ctx.translate(xOffset, yOffset);
-		ctx.scale(scale, scale);
-		ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-		ctx.lineWidth = 3 / scale;
-		ctx.setLineDash([4 / scale, 3 / scale]);
-		ctx.beginPath();
-		for (let i = 0; i <= 60; i++) {
-			const u = i / 60;
-			const x = evaluatePolynomial(seg.ax, u);
-			const y = evaluatePolynomial(seg.ay, u);
-			i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-		}
-		ctx.stroke();
-		ctx.restore();
-	}
-
-	if (currentStroke) {
-		renderStroke(currentStroke);
-	}
+	// Reset before anything else
+	ctx.globalAlpha = 1.0;
 
 	renderSelectionOverlay();
 	renderEndpointIndicators();
+
+	if (currentStroke) renderStroke(currentStroke);
 }
+
+
 
 // ─── Stroke Management ────────────────────────────────────────────────────────
 
@@ -1012,6 +963,33 @@ function evaluatePolynomial(coeffs, t) {
 		val = val * t + coeffs[i];
 	}
 	return val;
+}
+
+
+// ─── Isolation Animations ───────────────────────────────────────────────────
+
+function animateDimOpacity() {
+	const SPEED = 0.12; // fraction of remaining distance per frame (~120ms)
+	const diff = dimOpacityTarget - dimOpacity;
+
+	if (Math.abs(diff) < 0.005) {
+		dimOpacity = dimOpacityTarget;
+		dimAnimHandle = null;
+		redraw();
+		return;
+	}
+
+	dimOpacity += diff * SPEED;
+	redraw();
+	dimAnimHandle = requestAnimationFrame(animateDimOpacity);
+}
+
+function startDimAnimation(targetOpacity) {
+	if (dimOpacityTarget === targetOpacity) return;
+	dimOpacityTarget = targetOpacity;
+	if (!dimAnimHandle) {
+		dimAnimHandle = requestAnimationFrame(animateDimOpacity);
+	}
 }
 
 /**
@@ -2240,21 +2218,28 @@ function renderEquationPanel() {
 
 			card.addEventListener('mouseenter', () => {
 				hoveredStrokeIndex = idx;
-				redraw();
+				startDimAnimation(0.28);
 			});
 			card.addEventListener('mouseleave', () => {
 				hoveredStrokeIndex = null;
-				redraw();
+				startDimAnimation(1.0); // always restore — selection does not affect this
 			});
 			card.addEventListener('click', (e) => {
-				// Don't intercept snap-toggle or links inside the card
 				if (e.target.closest('.snap-toggle')) return;
+				e.preventDefault(); // prevent shift+click from selecting card text
+
 				if (e.shiftKey) {
 					if (selectedIndices.has(idx)) selectedIndices.delete(idx);
 					else selectedIndices.add(idx);
 				} else {
-					selectedIndices = new Set([idx]);
+					// If already the only selection, deselect. Otherwise select solely this one.
+					if (selectedIndices.size === 1 && selectedIndices.has(idx)) {
+						selectedIndices.clear();
+					} else {
+						selectedIndices = new Set([idx]);
+					}
 				}
+
 				renderEquationPanel();
 				renderSelectionPanel();
 				redraw();
@@ -3033,7 +3018,7 @@ canvas.addEventListener('pointermove', (e) => {
 		coordsDisplay.textContent = `x: ${wp.x.toFixed(1)}  y: ${(-wp.y).toFixed(1)}`;
 	}
 
-	// Segment + knot hover detection (always active, any mode)
+	// Segment + knot hover detection
 	const nearSeg = findNearestSegment(sp.x, sp.y);
 	const nearKnot = findNearestKnot(sp.x, sp.y);
 
@@ -3049,7 +3034,10 @@ canvas.addEventListener('pointermove', (e) => {
 		}
 		segmentDisplay.textContent = info;
 	} else {
-		if (hoveredSegment) { hoveredSegment = null; redraw(); }
+		if (hoveredSegment) {
+			hoveredSegment = null;
+			redraw();
+		}
 		segmentDisplay.textContent = '';
 	}
 
