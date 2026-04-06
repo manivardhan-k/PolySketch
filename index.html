@@ -40,6 +40,30 @@
       <div id="canvas-wrapper">
         <canvas id="drawing-canvas"></canvas>
         <div id="canvas-hint">Click and drag to draw</div>
+
+        <!-- Selection contextual panel -->
+        <div id="selection-panel" class="hidden">
+          <div class="sel-section">
+            <span class="sel-label">Color</span>
+            <div id="sel-color-swatches" class="sel-swatches"></div>
+            <button id="sel-color-custom-btn" class="sel-custom-color-btn" title="Custom color">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+            </button>
+            <input type="color" id="sel-color-picker" />
+          </div>
+          <div class="sel-divider"></div>
+          <div class="sel-section">
+            <span class="sel-label">Stroke</span>
+            <input type="range" id="sel-brush-size" min="1" max="16" value="3" />
+            <span id="sel-brush-value">3px</span>
+          </div>
+          <div class="sel-divider"></div>
+          <button id="sel-delete-btn" class="sel-delete-btn">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+            Delete
+          </button>
+        </div>
+
         <div id="plot-bar">
           <span id="plot-bar-prefix">f =</span>
           <input id="plot-input" type="text" placeholder="y = x^2   or   x = y^2 - 1" spellcheck="false"
@@ -129,14 +153,11 @@
         </button>
       </div>
 
-      <button id="mode-pan" class="tool-btn tool-btn--mode" title="Pan mode (Space)" aria-label="Pan"
+      <button id="mode-cursor" class="tool-btn tool-btn--mode" title="Cursor mode (Space)" aria-label="Cursor"
         aria-pressed="false">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M18 11V6a2 2 0 0 0-4 0v5" />
-          <path d="M14 10V4a2 2 0 0 0-4 0v6" />
-          <path d="M10 10.5V6a2 2 0 0 0-4 0v8" />
-          <path d="M6 14a6 6 0 0 0 6 6h0a6 6 0 0 0 6-6v-3H6v3Z" />
+          <path d="M4 3l16 10-7 1.5-4 7z" />
         </svg>
       </button>
 

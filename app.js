@@ -57,6 +57,11 @@ let undoStack = []; // array of strokes[] snapshots
 let redoStack = [];
 const MAX_HISTORY = 50;
 
+/** Set of stroke indices currently selected (for cursor mode). */
+let selectedIndices = new Set();
+/** Active drag/transform state in cursor mode. */
+let selectionDragState = null;
+
 // ─── DOM References ──────────────────────────────────────────────────────────
 
 const canvas = document.getElementById('drawing-canvas');
@@ -83,7 +88,7 @@ const toggleBtn = document.getElementById('toggle-left-pane');
 
 const modeDrawBtn = document.getElementById('mode-draw');
 const modeEraseBtn = document.getElementById('mode-erase');
-const modePanBtn = document.getElementById('mode-pan');
+const modeCursorBtn = document.getElementById('mode-cursor');
 const zoomInBtn = document.getElementById('zoom-in-btn');
 const zoomOutBtn = document.getElementById('zoom-out-btn');
 const zoomResetBtn = document.getElementById('zoom-reset-btn');
@@ -129,9 +134,13 @@ function restoreSnapshot(snapshot) {
 		generateEquationStrings(s);
 		return s;
 	});
+	// Clear selection since stroke indices may have changed
+	selectedIndices.clear();
+	selectionDragState = null;
 	updateStrokeCount();
 	updateHint();
 	renderEquationPanel();
+	renderSelectionPanel();
 	redraw();
 }
 
@@ -692,6 +701,7 @@ function redraw() {
 		renderStroke(currentStroke);
 	}
 
+	renderSelectionOverlay();
 	renderEndpointIndicators();
 }
 
@@ -2166,6 +2176,8 @@ function renderEquationPanel() {
 
 			// Update editing highlight
 			card.classList.toggle('editing', editingStrokeIndex === idx);
+			// Update selected highlight
+			card.classList.toggle('selected', selectedIndices.has(idx));
 
 			// Update swatch color
 			const swatch = card.querySelector('.eq-swatch');
@@ -2234,11 +2246,28 @@ function renderEquationPanel() {
 				hoveredStrokeIndex = null;
 				redraw();
 			});
+			card.addEventListener('click', (e) => {
+				// Don't intercept snap-toggle or links inside the card
+				if (e.target.closest('.snap-toggle')) return;
+				if (e.shiftKey) {
+					if (selectedIndices.has(idx)) selectedIndices.delete(idx);
+					else selectedIndices.add(idx);
+				} else {
+					selectedIndices = new Set([idx]);
+				}
+				renderEquationPanel();
+				renderSelectionPanel();
+				redraw();
+			});
 
 			const swatch = document.createElement('div');
 			swatch.className = 'eq-swatch';
 			swatch.style.background = stroke.color || '#7c3aed';
 			card.appendChild(swatch);
+
+			// .selected class
+			if (selectedIndices.has(idx)) card.classList.add('selected');
+			else card.classList.remove('selected');
 
 			const body = document.createElement('div');
 			body.className = 'eq-body';
@@ -2607,6 +2636,185 @@ function eraseAt(sx, sy) {
 	}
 }
 
+// ─── Selection Helpers ────────────────────────────────────────────────────────
+
+/** Compute axis-aligned world-space bounding box for all selected strokes. */
+function getSelectionWorldBBox() {
+	let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+	for (const idx of selectedIndices) {
+		const s = strokes[idx];
+		if (!s) continue;
+		const pts = (s.snapped && s.snappedPoints?.length > 0) ? s.snappedPoints : s.points;
+		for (const p of pts) {
+			if (p.x < minX) minX = p.x;
+			if (p.y < minY) minY = p.y;
+			if (p.x > maxX) maxX = p.x;
+			if (p.y > maxY) maxY = p.y;
+		}
+	}
+	if (!isFinite(minX)) return null;
+	return { minX, minY, maxX, maxY };
+}
+
+/** Deep-copy points of all selected strokes for pre-drag snapshot. */
+function deepCopySelectedStrokes() {
+	const copies = new Map();
+	for (const idx of selectedIndices) {
+		const s = strokes[idx];
+		if (!s) continue;
+		copies.set(idx, {
+			points: s.points.map(p => ({ x: p.x, y: p.y })),
+			snappedPoints: s.snappedPoints
+				? s.snappedPoints.map(p => ({ x: p.x, y: p.y }))
+				: null,
+		});
+	}
+	return copies;
+}
+
+/**
+ * Return screen positions for the 8 bbox handles.
+ * Layout (index order):  0─1─2
+ *                        7   3
+ *                        6─5─4
+ */
+function getHandleScreenPositions(bsx, bsy, bsw, bsh) {
+	const cx = bsx + bsw / 2;
+	const cy = bsy + bsh / 2;
+	return [
+		{ x: bsx, y: bsy }, // 0 TL
+		{ x: cx, y: bsy }, // 1 TC
+		{ x: bsx + bsw, y: bsy }, // 2 TR
+		{ x: bsx + bsw, y: cy }, // 3 RC
+		{ x: bsx + bsw, y: bsy + bsh }, // 4 BR
+		{ x: cx, y: bsy + bsh }, // 5 BC
+		{ x: bsx, y: bsy + bsh }, // 6 BL
+		{ x: bsx, y: cy }, // 7 LC
+	];
+}
+
+/** Hit-test the 8 handles; returns handle index or -1. */
+function findHitHandle(sx, sy) {
+	if (selectedIndices.size === 0) return -1;
+	const bbox = getSelectionWorldBBox();
+	if (!bbox) return -1;
+	const PAD = 10;
+	const tl = worldToScreen(bbox.minX, bbox.minY);
+	const br = worldToScreen(bbox.maxX, bbox.maxY);
+	const handles = getHandleScreenPositions(tl.x - PAD, tl.y - PAD, (br.x - tl.x) + PAD * 2, (br.y - tl.y) + PAD * 2);
+	for (let i = 0; i < handles.length; i++) {
+		if (Math.hypot(sx - handles[i].x, sy - handles[i].y) < 9) return i;
+	}
+	return -1;
+}
+
+/** Return index of closest stroke within radius screen px, or -1. */
+function findStrokeAtScreenPoint(sx, sy, radius) {
+	radius = radius ?? 14;
+	let best = -1, bestD = Infinity;
+	for (let i = 0; i < strokes.length; i++) {
+		const d = strokeScreenDistance(strokes[i], sx, sy);
+		if (d < radius && d < bestD) { bestD = d; best = i; }
+	}
+	return best;
+}
+
+/** Draw the selection bounding box and 8 resize handles. */
+function renderSelectionOverlay() {
+	if (selectedIndices.size === 0) return;
+	const bbox = getSelectionWorldBBox();
+	if (!bbox) return;
+
+	const PAD = 10;
+	const tl = worldToScreen(bbox.minX, bbox.minY);
+	const br = worldToScreen(bbox.maxX, bbox.maxY);
+	const bsx = tl.x - PAD, bsy = tl.y - PAD;
+	const bsw = (br.x - tl.x) + PAD * 2;
+	const bsh = (br.y - tl.y) + PAD * 2;
+
+	ctx.save();
+	// Dashed bbox
+	ctx.strokeStyle = 'rgba(81, 95, 116, 0.75)';
+	ctx.lineWidth = 1.5;
+	ctx.setLineDash([5, 4]);
+	ctx.strokeRect(bsx, bsy, bsw, bsh);
+	ctx.setLineDash([]);
+
+	// Handles
+	const handles = getHandleScreenPositions(bsx, bsy, bsw, bsh);
+	for (const h of handles) {
+		ctx.fillStyle = '#ffffff';
+		ctx.fillRect(h.x - 4, h.y - 4, 9, 9);
+		ctx.strokeStyle = 'rgba(69, 83, 104, 0.85)';
+		ctx.lineWidth = 1.5;
+		ctx.strokeRect(h.x - 4, h.y - 4, 9, 9);
+	}
+	ctx.restore();
+}
+
+/** Cursor style for each of the 8 handles. */
+function getHandleCursor(hi) {
+	return ['nwse-resize', 'ns-resize', 'nesw-resize', 'ew-resize',
+		'nwse-resize', 'ns-resize', 'nesw-resize', 'ew-resize'][hi];
+}
+
+/**
+ * Show or hide the selection contextual panel.
+ * Populates color swatches and brush slider from first selected stroke.
+ */
+function renderSelectionPanel() {
+	const panel = document.getElementById('selection-panel');
+	if (!panel) return;
+	if (selectedIndices.size === 0) {
+		panel.classList.add('hidden');
+		return;
+	}
+	panel.classList.remove('hidden');
+
+	// Populate swatches from palette colors
+	const swatchContainer = document.getElementById('sel-color-swatches');
+	if (swatchContainer && swatchContainer.childElementCount === 0) {
+		const PALETTE = ['#b22222', '#00113a', '#046307', '#5b0080', '#5c4033', '#d4af37', '#333333', '#515f74'];
+		swatchContainer.innerHTML = '';
+		PALETTE.forEach(col => {
+			const dot = document.createElement('button');
+			dot.className = 'sel-swatch-dot';
+			dot.style.background = col;
+			dot.title = col;
+			dot.addEventListener('click', () => {
+				applyColorToSelection(col);
+				updateSelectionSwatchActive(col);
+			});
+			swatchContainer.appendChild(dot);
+		});
+	}
+
+	// Reflect first selected stroke's color and width
+	const firstIdx = [...selectedIndices][0];
+	const firstStroke = strokes[firstIdx];
+	if (firstStroke) {
+		updateSelectionSwatchActive(firstStroke.color);
+		const slider = document.getElementById('sel-brush-size');
+		const label = document.getElementById('sel-brush-value');
+		if (slider) slider.value = firstStroke.width;
+		if (label) label.textContent = `${firstStroke.width}px`;
+	}
+}
+
+function updateSelectionSwatchActive(color) {
+	document.querySelectorAll('.sel-swatch-dot').forEach(d => {
+		d.classList.toggle('active', d.style.background === color || d.title === color);
+	});
+}
+
+function applyColorToSelection(color) {
+	for (const idx of selectedIndices) {
+		if (strokes[idx]) strokes[idx].color = color;
+	}
+	renderEquationPanel();
+	redraw();
+}
+
 
 // ─── Mode Switching ───────────────────────────────────────────────────────────
 
@@ -2628,28 +2836,36 @@ function setMode(newMode) {
 	// Update button active states
 	modeDrawBtn.classList.toggle('active', mode === 'draw');
 	modeEraseBtn.classList.toggle('active', mode === 'erase');
-	modePanBtn.classList.toggle('active', mode === 'pan');
+	modeCursorBtn.classList.toggle('active', mode === 'cursor');
 
 	modeDrawBtn.setAttribute('aria-pressed', String(mode === 'draw'));
 	modeEraseBtn.setAttribute('aria-pressed', String(mode === 'erase'));
-	modePanBtn.setAttribute('aria-pressed', String(mode === 'pan'));
+	modeCursorBtn.setAttribute('aria-pressed', String(mode === 'cursor'));
 
 	// Show erase sub-mode only in erase mode
 	eraseSubmodeEl.classList.toggle('hidden', mode !== 'erase');
 
 	// Canvas cursor class
-	canvas.classList.remove('mode-draw', 'mode-erase', 'mode-erase-partial', 'mode-pan');
+	canvas.classList.remove('mode-draw', 'mode-erase', 'mode-erase-partial', 'mode-cursor');
 	if (mode === 'erase') {
 		canvas.classList.add(eraseMode === 'partial' ? 'mode-erase-partial' : 'mode-erase');
 	} else {
 		canvas.classList.add(`mode-${mode}`);
 	}
 
+	// Clear selection when leaving cursor mode
+	if (mode !== 'cursor' && selectedIndices.size > 0) {
+		selectedIndices.clear();
+		selectionDragState = null;
+		renderEquationPanel();
+		renderSelectionPanel();
+	}
+
 	// Update hint
 	const hints = {
 		draw: 'Click and drag to draw',
 		erase: eraseMode === 'partial' ? 'Drag to brush-erase points' : 'Click a stroke to erase it',
-		pan: 'Drag to pan  ·  Scroll to zoom',
+		cursor: 'Click a curve to select  ·  Drag empty space to pan',
 	};
 	canvasHint.textContent = hints[mode];
 	if (strokes.length > 0) canvasHint.classList.add('hidden');
@@ -2664,7 +2880,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
 	// Any pointer contact counts as a canvas interaction
 	markInteracted();
-	
+
 	isPickingColor = false; // They clicked the canvas, force reset
 	const palette = document.getElementById('palette');
 	const brushControl = document.getElementById('brush-control');
@@ -2702,7 +2918,7 @@ canvas.addEventListener('pointerdown', (e) => {
 			const rawFirst = rawPtsForSnap[0];
 			const rawLast = rawPtsForSnap[rawPtsForSnap.length - 1];
 			const dFirst = Math.hypot(snapPoint.x - rawFirst.x, snapPoint.y - rawFirst.y);
-			const dLast  = Math.hypot(snapPoint.x - rawLast.x,  snapPoint.y - rawLast.y);
+			const dLast = Math.hypot(snapPoint.x - rawLast.x, snapPoint.y - rawLast.y);
 			const rawEnd = dFirst <= dLast ? 'first' : 'last';
 
 			currentStroke = {
@@ -2726,10 +2942,77 @@ canvas.addEventListener('pointerdown', (e) => {
 		} else {
 			eraseAt(sp.x, sp.y);
 		}
-	} else if (mode === 'pan') {
+	} else if (mode === 'cursor') {
+		// ── Priority: handle > stroke > empty canvas (pan) ──
+		if (activePointers.size > 1) return; // let pinch-zoom handle multi-touch
+
+		// Handle hit-test (only when selection active)
+		const hi = findHitHandle(sp.x, sp.y);
+		if (hi !== -1) {
+			// Start handle drag (scale/resize)
+			const bbox = getSelectionWorldBBox();
+			const { minX, minY, maxX, maxY } = bbox;
+			const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+			const refPoints = [
+				{ x: minX, y: minY }, { x: cx, y: minY },
+				{ x: maxX, y: minY }, { x: maxX, y: cy },
+				{ x: maxX, y: maxY }, { x: cx, y: maxY },
+				{ x: minX, y: maxY }, { x: minX, y: cy },
+			];
+			const anchorPoints = [
+				{ x: maxX, y: maxY }, { x: cx, y: maxY },
+				{ x: minX, y: maxY }, { x: minX, y: cy },
+				{ x: minX, y: minY }, { x: cx, y: minY },
+				{ x: maxX, y: minY }, { x: maxX, y: cy },
+			];
+			selectionDragState = {
+				type: 'handle',
+				handleIdx: hi,
+				bbox,
+				refWorld: refPoints[hi],
+				anchorWorld: anchorPoints[hi],
+				origStrokes: deepCopySelectedStrokes(),
+				hasMoved: false,
+				pendingSnapshot: JSON.parse(JSON.stringify(strokes)),
+			};
+			return;
+		}
+
+		// Stroke hit-test
+		const hitIdx = findStrokeAtScreenPoint(sp.x, sp.y);
+		if (hitIdx !== -1) {
+			if (e.shiftKey) {
+				if (selectedIndices.has(hitIdx)) selectedIndices.delete(hitIdx);
+				else selectedIndices.add(hitIdx);
+			} else {
+				selectedIndices = new Set([hitIdx]);
+			}
+			// Start potential move drag
+			const wp2 = screenToWorld(sp.x, sp.y);
+			selectionDragState = {
+				type: 'move',
+				startWorldX: wp2.x, startWorldY: wp2.y,
+				origStrokes: deepCopySelectedStrokes(),
+				hasMoved: false,
+				pendingSnapshot: JSON.parse(JSON.stringify(strokes)),
+			};
+			renderEquationPanel();
+			renderSelectionPanel();
+			redraw();
+			return;
+		}
+
+		// Empty canvas: clear selection, start pan
+		if (!e.shiftKey && selectedIndices.size > 0) {
+			selectedIndices.clear();
+			renderEquationPanel();
+			renderSelectionPanel();
+			redraw();
+		}
 		if (activePointers.size === 1) {
 			panStart = sp;
 			panOffsetStart = { x: xOffset, y: yOffset };
+			selectionDragState = { type: 'pan' };
 			canvas.classList.add('panning');
 		}
 	}
@@ -2825,11 +3108,71 @@ canvas.addEventListener('pointermove', (e) => {
 	} else if (mode === 'erase' && activePointers.has(e.pointerId)) {
 		e.preventDefault();
 		eraseAt(sp.x, sp.y);
-	} else if (mode === 'pan' && panStart && activePointers.size === 1) {
-		e.preventDefault();
-		xOffset = panOffsetStart.x + (sp.x - panStart.x);
-		yOffset = panOffsetStart.y + (sp.y - panStart.y);
-		redraw();
+	} else if (mode === 'cursor') {
+		if (selectionDragState) {
+			e.preventDefault();
+			const { type } = selectionDragState;
+			if (type === 'move') {
+				const dx = wp.x - selectionDragState.startWorldX;
+				const dy = wp.y - selectionDragState.startWorldY;
+				if (!selectionDragState.hasMoved && (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05)) {
+					selectionDragState.hasMoved = true;
+				}
+				if (selectionDragState.hasMoved) {
+					for (const [idx, orig] of selectionDragState.origStrokes) {
+						const s = strokes[idx];
+						if (!s) continue;
+						s.points = orig.points.map(p => ({ x: p.x + dx, y: p.y + dy }));
+						if (orig.snappedPoints) {
+							s.snappedPoints = orig.snappedPoints.map(p => ({ x: p.x + dx, y: p.y + dy }));
+						}
+					}
+					redraw();
+				}
+			} else if (type === 'handle') {
+				const { anchorWorld, refWorld } = selectionDragState;
+				const dxRef = refWorld.x - anchorWorld.x;
+				const dyRef = refWorld.y - anchorWorld.y;
+				let scaleX = 1, scaleY = 1;
+				if (Math.abs(dxRef) > 1e-6) {
+					scaleX = Math.max(0.01, (wp.x - anchorWorld.x) / dxRef);
+				}
+				if (Math.abs(dyRef) > 1e-6) {
+					scaleY = Math.max(0.01, (wp.y - anchorWorld.y) / dyRef);
+				}
+				for (const [idx, orig] of selectionDragState.origStrokes) {
+					const s = strokes[idx];
+					if (!s) continue;
+					s.points = orig.points.map(p => ({
+						x: anchorWorld.x + (p.x - anchorWorld.x) * scaleX,
+						y: anchorWorld.y + (p.y - anchorWorld.y) * scaleY,
+					}));
+					if (orig.snappedPoints) {
+						s.snappedPoints = orig.snappedPoints.map(p => ({
+							x: anchorWorld.x + (p.x - anchorWorld.x) * scaleX,
+							y: anchorWorld.y + (p.y - anchorWorld.y) * scaleY,
+						}));
+					}
+				}
+				selectionDragState.hasMoved = true;
+				redraw();
+			} else if (type === 'pan') {
+				e.preventDefault();
+				xOffset = panOffsetStart.x + (sp.x - panStart.x);
+				yOffset = panOffsetStart.y + (sp.y - panStart.y);
+				redraw();
+			}
+		} else {
+			// Live cursor feedback: handle > stroke > default
+			const hh = findHitHandle(sp.x, sp.y);
+			if (hh !== -1) {
+				canvas.style.cursor = getHandleCursor(hh);
+			} else if (findStrokeAtScreenPoint(sp.x, sp.y) !== -1) {
+				canvas.style.cursor = selectedIndices.size > 0 ? 'move' : 'pointer';
+			} else {
+				canvas.style.cursor = '';
+			}
+		}
 	}
 });
 
@@ -2920,11 +3263,43 @@ canvas.addEventListener('pointerup', (e) => {
 		updateHint();
 		renderEquationPanel();                      // Step 3.2: update left pane
 		redraw();
-	} else if (mode === 'pan') {
-		if (activePointers.size === 0) {
-			panStart = null;
-			panOffsetStart = null;
-			canvas.classList.remove('panning');
+	} else if (mode === 'cursor') {
+		if (selectionDragState) {
+			const { type, hasMoved, pendingSnapshot } = selectionDragState;
+			if ((type === 'move' || type === 'handle') && hasMoved) {
+				// Push the pre-drag snapshot now that we know movement happened
+				if (pendingSnapshot) {
+					undoStack.push(pendingSnapshot);
+					if (undoStack.length > MAX_HISTORY) undoStack.shift();
+					redoStack = [];
+					updateHistoryButtons();
+				}
+				// Re-run full math pipeline on each transformed stroke
+				for (const idx of selectedIndices) {
+					const s = strokes[idx];
+					if (!s) continue;
+					s.snapped = false;
+					s.snappedPoints = null;
+					s.explicitForm = null;
+					normalizeStroke(s);
+					resampleStroke(s);
+					buildCatmullRomSpline(s);
+					classifyCurve(s);
+					recognizeExplicitForm(s);
+					buildSnappedPoints(s);
+					generateEquationStrings(s);
+				}
+				updateStrokeCount();
+				renderEquationPanel();
+				renderSelectionPanel();
+			} else if (type === 'pan') {
+				canvas.classList.remove('panning');
+				panStart = null;
+				panOffsetStart = null;
+			}
+			selectionDragState = null;
+			canvas.style.cursor = '';
+			redraw();
 		}
 	}
 
@@ -2942,6 +3317,8 @@ canvas.addEventListener('pointercancel', (e) => {
 	panOffsetStart = null;
 	canvas.classList.remove('panning');
 	isPartialErasing = false;
+	selectionDragState = null;
+	canvas.style.cursor = '';
 	redraw();
 });
 
@@ -3043,15 +3420,15 @@ paletteDots.forEach(dot => {
 	});
 });
 
- brushSlider.addEventListener('input', (e) => { 
-	brushWidth = Number(e.target.value); 
+brushSlider.addEventListener('input', (e) => {
+	brushWidth = Number(e.target.value);
 	const circle = document.getElementById('brush-icon-circle');
 	if (circle) circle.setAttribute('r', Math.min(8, Math.max(1.5, brushWidth / 2)));
 });
 
 modeDrawBtn.addEventListener('click', () => setMode('draw'));
 modeEraseBtn.addEventListener('click', () => setMode('erase'));
-modePanBtn.addEventListener('click', () => setMode('pan'));
+modeCursorBtn.addEventListener('click', () => setMode('cursor'));
 
 eraseFullBtn.addEventListener('click', () => setEraseMode('full'));
 erasePartialBtn.addEventListener('click', () => setEraseMode('partial'));
@@ -3106,9 +3483,12 @@ clearBtn.addEventListener('click', () => {
 	strokes = [];
 	currentStroke = null;
 	isDrawing = false;
+	selectedIndices.clear();
+	selectionDragState = null;
 	updateStrokeCount();
 	updateHint();
-	renderEquationPanel();   // Step 3.2
+	renderEquationPanel();
+	renderSelectionPanel();
 	redraw();
 });
 
@@ -3308,7 +3688,7 @@ document.addEventListener('keydown', (e) => {
 			case 'v':
 			case ' ':
 				e.preventDefault();
-				setMode('pan');
+				setMode('cursor');
 				break;
 			case '=':
 			case '+': applyZoom(ZOOM_STEP, cssW() / 2, cssH() / 2); break;
@@ -3323,6 +3703,50 @@ document.addEventListener('keydown', (e) => {
 const resizeObserver = new ResizeObserver(() => resizeCanvas());
 resizeObserver.observe(canvas.parentElement);
 window.addEventListener('resize', resizeCanvas);
+
+// ─── Selection Panel Controls ─────────────────────────────────────────────────
+
+const selBrushSize = document.getElementById('sel-brush-size');
+const selBrushValue = document.getElementById('sel-brush-value');
+const selDeleteBtn = document.getElementById('sel-delete-btn');
+const selColorCustomBtn = document.getElementById('sel-color-custom-btn');
+const selColorPickerEl = document.getElementById('sel-color-picker');
+
+if (selBrushSize) {
+	selBrushSize.addEventListener('input', () => {
+		const w = Number(selBrushSize.value);
+		if (selBrushValue) selBrushValue.textContent = `${w}px`;
+		for (const idx of selectedIndices) {
+			if (strokes[idx]) strokes[idx].width = w;
+		}
+		redraw();
+	});
+}
+
+if (selDeleteBtn) {
+	selDeleteBtn.addEventListener('click', () => {
+		if (selectedIndices.size === 0) return;
+		pushHistory();
+		// Remove in reverse so indices don't shift
+		const sorted = [...selectedIndices].sort((a, b) => b - a);
+		for (const idx of sorted) strokes.splice(idx, 1);
+		selectedIndices.clear();
+		selectionDragState = null;
+		updateStrokeCount();
+		updateHint();
+		renderEquationPanel();
+		renderSelectionPanel();
+		redraw();
+	});
+}
+
+if (selColorCustomBtn && selColorPickerEl) {
+	selColorCustomBtn.addEventListener('click', () => selColorPickerEl.click());
+	selColorPickerEl.addEventListener('input', (e) => {
+		applyColorToSelection(e.target.value);
+		updateSelectionSwatchActive(e.target.value);
+	});
+}
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 
@@ -3381,8 +3805,8 @@ function exportCanvas() {
 			width: s.width,
 			points: s.points.filter(p => isFinite(p.x) && isFinite(p.y)),
 		};
-		if (s.isCSV)      entry.isCSV      = true;
-		if (s.isPlotted)  entry.isPlotted  = true;
+		if (s.isCSV) entry.isCSV = true;
+		if (s.isPlotted) entry.isPlotted = true;
 		if (s.plottedRaw) entry.plottedRaw = s.plottedRaw;
 		return entry;
 	});

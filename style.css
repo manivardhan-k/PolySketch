@@ -674,6 +674,16 @@ body {
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
 
+.eq-card.selected {
+  outline-color: var(--accent);
+  background: rgba(81, 95, 116, 0.08);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+.eq-card.selected:hover {
+  background: rgba(81, 95, 116, 0.12);
+}
+
 .eq-swatch {
   width: 3px;
   flex-shrink: 0;
@@ -1147,11 +1157,11 @@ body {
   cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='10' stroke='%23455368' stroke-width='1.5' fill='none' opacity='0.7'/%3E%3Ccircle cx='12' cy='12' r='1.5' fill='%23455368' opacity='0.7'/%3E%3C/svg%3E") 12 12, cell;
 }
 
-#drawing-canvas.mode-pan {
-  cursor: grab;
+#drawing-canvas.mode-cursor {
+  cursor: default;
 }
 
-#drawing-canvas.mode-pan.panning {
+#drawing-canvas.mode-cursor.panning {
   cursor: grabbing;
 }
 
@@ -1410,6 +1420,173 @@ body {
 
 #plot-close-btn:hover {
   color: var(--text-primary);
+}
+
+/* ===================================================
+   Selection Panel
+   =================================================== */
+@keyframes selPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(12px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}
+
+#selection-panel {
+  position: absolute;
+  bottom: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(240, 246, 252, 0.62);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.52);
+  border-radius: var(--radius-xl);
+  padding: 8px 14px;
+  box-shadow:
+    0 4px 20px rgba(60, 80, 100, 0.14),
+    0 1px 4px rgba(60, 80, 100, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.60);
+  z-index: 20;
+  animation: selPanelEnter 0.2s ease forwards;
+  white-space: nowrap;
+}
+
+#selection-panel.hidden {
+  display: none;
+}
+
+.sel-section {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sel-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.sel-swatches {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sel-swatch-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.15s, border-color 0.15s;
+  box-shadow: 0 1px 3px rgba(60, 80, 100, 0.2);
+}
+
+.sel-swatch-dot:hover {
+  transform: scale(1.2);
+}
+
+.sel-swatch-dot.active {
+  border-color: var(--text-primary);
+  transform: scale(1.15);
+}
+
+.sel-custom-color-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--ghost-border-hover);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.sel-custom-color-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+#sel-color-picker {
+  width: 0;
+  height: 0;
+  opacity: 0;
+  position: absolute;
+  pointer-events: none;
+}
+
+#sel-brush-size {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 80px;
+  height: 4px;
+  background: var(--surface-container-low);
+  border-radius: 2px;
+  outline: none;
+  cursor: pointer;
+  border: 1px solid var(--ghost-border);
+}
+
+#sel-brush-size::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px var(--accent-glow);
+}
+
+#sel-brush-value {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 24px;
+}
+
+.sel-divider {
+  width: 1px;
+  height: 22px;
+  background: var(--ghost-border);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+.sel-delete-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s ease-out;
+}
+
+.sel-delete-btn:hover {
+  background: var(--danger-glow);
+  border-color: rgba(192, 57, 43, 0.3);
+  color: var(--danger);
 }
 
 /* ===================================================
