@@ -65,6 +65,8 @@ const MAX_HISTORY = 50;
 let selectedIndices = new Set();
 /** Active drag/transform state in cursor mode. */
 let selectionDragState = null;
+// Tracks which key point (if any) the pointer is hovering over
+let hoveredKeyPoint = null; // { worldX, worldY, label, color } | null
 
 // ─── DOM References ──────────────────────────────────────────────────────────
 
@@ -650,8 +652,78 @@ function redraw() {
 
 	renderSelectionOverlay();
 	renderEndpointIndicators();
+	renderKeyPoints();
 
 	if (currentStroke) renderStroke(currentStroke);
+}
+
+/**
+ * Draw key point dots on canvas for all eligible strokes.
+ * Dots are in the stroke's color, zoom-independent radius.
+ */
+function renderKeyPoints() {
+	for (let i = 0; i < strokes.length; i++) {
+		const stroke = strokes[i];
+		if (!stroke.explicitForm || !stroke.snapped) continue;
+
+		const keyPts = computeKeyPoints(stroke);
+		if (!keyPts.length) continue;
+
+		const isAnyHovered = hoveredStrokeIndex !== null;
+		const isFocused = (i === hoveredStrokeIndex);
+		const alpha = (isAnyHovered && !isFocused) ? dimOpacity : 1.0;
+
+		ctx.save();
+		ctx.globalAlpha = alpha;
+		ctx.translate(xOffset, yOffset);
+		ctx.scale(scale, scale);
+
+		const R_OUTER = 5 / scale;
+		const R_INNER = 2.8 / scale;
+		const LINE_W = 1.5 / scale;
+
+		for (const kp of keyPts) {
+			// White halo behind the dot
+			ctx.beginPath();
+			ctx.arc(kp.x, kp.y, R_OUTER + LINE_W, 0, Math.PI * 2);
+			ctx.fillStyle = 'rgba(255,255,255,0.85)';
+			ctx.fill();
+
+			// Solid filled dot — no ring, distinguishes from endpoint indicators
+			ctx.beginPath();
+			ctx.arc(kp.x, kp.y, R_OUTER, 0, Math.PI * 2);
+			ctx.fillStyle = stroke.color;
+			ctx.fill();
+		}
+
+		ctx.restore();
+		ctx.globalAlpha = 1.0;
+	}
+}
+
+/**
+ * Hit-test pointer screen position against all key points.
+ * Returns the closest { worldX, worldY, label, color } within HIT_RADIUS screen px,
+ * or null if none.
+ */
+function findHoveredKeyPoint(sx, sy) {
+	const HIT_RADIUS = 14; // screen px
+	let best = null;
+	let bestD = Infinity;
+
+	for (const stroke of strokes) {
+		if (!stroke.explicitForm || !stroke.snapped) continue;
+		const keyPts = computeKeyPoints(stroke);
+		for (const kp of keyPts) {
+			const sp = worldToScreen(kp.x, kp.y);
+			const d = Math.hypot(sp.x - sx, sp.y - sy);
+			if (d < HIT_RADIUS && d < bestD) {
+				bestD = d;
+				best = { worldX: kp.x, worldY: kp.y, label: kp.label, color: stroke.color };
+			}
+		}
+	}
+	return best;
 }
 
 
@@ -908,7 +980,7 @@ function buildCSVSamples(stroke) {
 
 	console.log(
 		`[Draw2Function] buildCSVSamples: ${samples.length} exact points` +
-		`  arc length=${totalLen.toFixed(4)} world units` +
+		`  arc length=${totalLen.toFixed(1)} world units` +
 		`  t[0]=${samples[0].t}  t[last]=${samples[samples.length - 1].t}`
 	);
 }
@@ -1296,6 +1368,13 @@ function buildCatmullRomSpline(stroke) {
  * @returns {{x:number, y:number}[]}
  */
 function getWorldPoints(stroke) {
+	// During a live drag/resize, snappedPoints are translated in real time
+	// but spline.segments are stale (rebuilt only on pointerup).
+	// Reading snappedPoints here ensures key points follow the curve instantly.
+	if (stroke.snapped && stroke.snappedPoints && stroke.snappedPoints.length > 0) {
+		return stroke.snappedPoints.filter(p => isFinite(p.x) && isFinite(p.y));
+	}
+
 	const TARGET = 80;
 	const spline = stroke.spline;
 
@@ -1322,7 +1401,7 @@ function getWorldPoints(stroke) {
 /** Format a number for explicit equation display: up to 3 sig figs, no trailing zeros. */
 function fmtN(v) {
 	if (Math.abs(v) < 0.001) return '0';
-	return parseFloat(v.toFixed(3)).toString();
+	return parseFloat(v.toFixed(1)).toString();
 }
 
 /**
@@ -1554,15 +1633,7 @@ plotInput.addEventListener('keydown', (e) => {
 
 plotCloseBtn.addEventListener('click', closePlotBar);
 
-// Open plot bar with keyboard shortcut 'P'
-document.addEventListener('keydown', (e) => {
-	if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-	if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'p') {
-		e.preventDefault();
-		if (plotBar.classList.contains('hidden')) openPlotBar();
-		else closePlotBar();
-	}
-});
+// Open plot bar handled in main keydown listener
 
 /**
  * Attempt to classify a stroke into a named explicit mathematical form.
@@ -1893,6 +1964,335 @@ function buildSnappedPoints(stroke) {
 }
 
 /**
+ * Compute key mathematical points for a recognized stroke.
+ * Returns an array of { x, y, label } in world space (world y convention, +y down).
+ * Only runs on strokes with explicitForm. Filters to viewport-visible points.
+ */
+function computeKeyPoints(stroke) {
+	if (!stroke.explicitForm || !stroke.snapped) return [];
+
+	const type = stroke.explicitForm.type;
+	const pts = getWorldPoints(stroke);
+	if (!pts || pts.length < 2) return [];
+
+	const W = cssW();
+	const H = cssH();
+
+	// Math-convention y from world y: mathY = -worldY
+	function inViewport(wx, wy) {
+		const s = worldToScreen(wx, wy);
+		return s.x >= 0 && s.x <= W && s.y >= 0 && s.y <= H;
+	}
+
+	const results = [];
+
+	// ── x-intercepts: where world y ≈ 0 ──────────────────────────────────────
+	function findXIntercepts(coeffsXY) {
+		// coeffsXY: polynomial coefficients for y = f(x) in world space
+		// We want f(x) = 0, i.e. world y = 0
+		const deg = coeffsXY.length - 1;
+		const xMinD = Math.min(...pts.map(p => p.x));
+		const xMaxD = Math.max(...pts.map(p => p.x));
+
+		if (deg === 1) {
+			// Linear: a0 + a1*x = 0 → x = -a0/a1
+			const x = -coeffsXY[0] / coeffsXY[1];
+			if (isFinite(x) && x >= xMinD && x <= xMaxD) {
+				results.push({ x, y: 0, label: 'x-intercept' });
+			}
+		} else if (deg === 2) {
+			// Quadratic: a0 + a1*x + a2*x^2 = 0
+			const [a0, a1, a2] = coeffsXY;
+			const disc = a1 * a1 - 4 * a2 * a0;
+			if (disc >= 0) {
+				const sq = Math.sqrt(disc);
+				[(-a1 + sq) / (2 * a2), (-a1 - sq) / (2 * a2)].forEach(x => {
+					if (isFinite(x) && x >= xMinD && x <= xMaxD) {
+						results.push({ x, y: 0, label: 'x-intercept' });
+					}
+				});
+			}
+		} else {
+			// Cubic/higher: sample and find sign changes
+			const xMin = Math.min(...pts.map(p => p.x));
+			const xMax = Math.max(...pts.map(p => p.x));
+			const STEPS = 500;
+			let prevY = evaluatePolynomial(coeffsXY, xMin);
+			for (let i = 1; i <= STEPS; i++) {
+				const x = xMin + (i / STEPS) * (xMax - xMin);
+				const y = evaluatePolynomial(coeffsXY, x);
+				if (isFinite(prevY) && isFinite(y) && Math.sign(prevY) !== Math.sign(y)) {
+					// Bisect
+					let lo = x - (xMax - xMin) / STEPS, hi = x;
+					for (let j = 0; j < 30; j++) {
+						const mid = (lo + hi) / 2;
+						const midY = evaluatePolynomial(coeffsXY, mid);
+						if (Math.sign(midY) === Math.sign(prevY)) lo = mid; else hi = mid;
+					}
+					const xRoot = (lo + hi) / 2;
+					// Only mark intercept if the root lies within the drawn x range
+					if (xRoot >= xMin && xRoot <= xMax) {
+						results.push({ x: xRoot, y: 0, label: 'x-intercept' });
+					}
+				}
+				prevY = y;
+			}
+		}
+	}
+
+	// ── y-intercepts: where world x = 0 ──────────────────────────────────────
+	function addYIntercept(coeffsXY) {
+		// y = f(0) = a0
+		const worldY = coeffsXY[0];
+		if (isFinite(worldY)) results.push({ x: 0, y: worldY, label: 'y-intercept' });
+	}
+
+	// ── Vertex/extrema of y = f(x): where f'(x) = 0 ─────────────────────────
+	function findExtrema(coeffsXY) {
+		const deg = coeffsXY.length - 1;
+		if (deg < 2) return;
+		// Derivative coefficients
+		const deriv = coeffsXY.slice(1).map((c, i) => c * (i + 1));
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+
+		if (deriv.length === 1) {
+			// Linear derivative → no extrema in a proper parabola (shouldn't happen)
+			return;
+		} else if (deriv.length === 2) {
+			// Linear derivative: a + b*x = 0 → x = -a/b
+			const x = -deriv[0] / deriv[1];
+			if (isFinite(x) && x >= xMin - 0.5 && x <= xMax + 0.5) {
+				const y = evaluatePolynomial(coeffsXY, x);
+				if (isFinite(y)) {
+					// World y is screen-down, so a positive second derivative means
+					// the parabola opens downward in math convention → maximum.
+					const label = deriv[1] > 0 ? 'maximum' : 'minimum';
+					results.push({ x, y, label });
+				}
+			}
+		} else {
+			// Higher degree: sample derivative for sign changes
+			const STEPS = 500;
+			let prevD = evaluatePolynomial(deriv, xMin);
+			for (let i = 1; i <= STEPS; i++) {
+				const x = xMin + (i / STEPS) * (xMax - xMin);
+				const d = evaluatePolynomial(deriv, x);
+				if (isFinite(prevD) && isFinite(d) && Math.sign(prevD) !== Math.sign(d)) {
+					let lo = x - (xMax - xMin) / STEPS, hi = x;
+					for (let j = 0; j < 30; j++) {
+						const mid = (lo + hi) / 2;
+						const midD = evaluatePolynomial(deriv, mid);
+						if (Math.sign(midD) === Math.sign(prevD)) lo = mid; else hi = mid;
+					}
+					const xStar = (lo + hi) / 2;
+					const yStar = evaluatePolynomial(coeffsXY, xStar);
+					if (isFinite(yStar)) {
+						const secondDeriv = deriv.slice(1).map((c, i) => c * (i + 1));
+						const d2 = evaluatePolynomial(secondDeriv, xStar);
+						// World y is screen-down: positive d2 → opens downward in math → maximum
+						const label = d2 > 0 ? 'maximum' : 'minimum';
+						results.push({ x: xStar, y: yStar, label });
+					}
+				}
+				prevD = d;
+			}
+		}
+	}
+
+	if (type === 'horizontal') {
+		const worldY = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+		// y-intercept: only if x=0 is within the drawn x range
+		if (xMin <= 0 && xMax >= 0) results.push({ x: 0, y: worldY, label: 'y-intercept' });
+		// x-intercept: only if this line actually is y=0
+		if (Math.abs(worldY) < 0.05 && xMin <= 0 && xMax >= 0) results.push({ x: 0, y: 0, label: 'x-intercept' });
+
+	} else if (type === 'vertical') {
+		const worldX = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+		const yMin = Math.min(...pts.map(p => p.y));
+		const yMax = Math.max(...pts.map(p => p.y));
+		// x-intercept: only if the line's y range straddles world y=0
+		if (yMin <= 0 && yMax >= 0) results.push({ x: worldX, y: 0, label: 'x-intercept' });
+		// y-intercept: only if this line actually is x=0
+		if (Math.abs(worldX) < 0.05 && yMin <= 0 && yMax >= 0) results.push({ x: 0, y: 0, label: 'y-intercept' });
+
+	} else if (type === 'line' || type === 'parabola' || type === 'cubic') {
+		const deg = type === 'line' ? 1 : type === 'parabola' ? 2 : 3;
+		const coeffs = refitPoly(pts, 'xy', deg);
+		if (!coeffs) return [];
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+		const yMin = Math.min(...pts.map(p => p.y));
+		const yMax = Math.max(...pts.map(p => p.y));
+		// x-intercepts: only if the curve's y range straddles world y=0
+		if (yMin <= 0 && yMax >= 0) findXIntercepts(coeffs);
+		// y-intercept: only if x=0 is within the drawn x range
+		if (xMin <= 0 && xMax >= 0) addYIntercept(coeffs);
+		// extrema for parabola/cubic
+		if (deg >= 2) findExtrema(coeffs);
+
+	} else if (type === 'parabola-x' || type === 'cubic-x') {
+		const deg = type === 'parabola-x' ? 2 : 3;
+		const coeffs = refitPoly(pts, 'yx', deg);
+		if (!coeffs) return [];
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+		const yMin = Math.min(...pts.map(p => p.y));
+		const yMax = Math.max(...pts.map(p => p.y));
+
+		// x-intercept: only if the curve's y range straddles world y=0
+		// AND the resulting x value falls within the drawn x range
+		if (yMin <= 0 && yMax >= 0) {
+			const x = evaluatePolynomial(coeffs, 0);
+			if (isFinite(x) && x >= xMin - 0.5 && x <= xMax + 0.5) {
+				results.push({ x, y: 0, label: 'x-intercept' });
+			}
+		}
+
+		// y-intercepts: where x = f(y) = 0, i.e. find y values where the curve
+		// crosses the y-axis (world x = 0). Scan for sign changes in f(y) over
+		// the drawn y range, then bisect to find the crossing precisely.
+		if (xMin <= 0 && xMax >= 0) {
+			const STEPS = 500;
+			let prevVal = evaluatePolynomial(coeffs, yMin);
+			for (let i = 1; i <= STEPS; i++) {
+				const y = yMin + (i / STEPS) * (yMax - yMin);
+				const val = evaluatePolynomial(coeffs, y);
+				if (isFinite(prevVal) && isFinite(val) && Math.sign(prevVal) !== Math.sign(val)) {
+					let lo = y - (yMax - yMin) / STEPS, hi = y;
+					for (let j = 0; j < 30; j++) {
+						const mid = (lo + hi) / 2;
+						const midVal = evaluatePolynomial(coeffs, mid);
+						if (Math.sign(midVal) === Math.sign(prevVal)) lo = mid; else hi = mid;
+					}
+					const yStar = (lo + hi) / 2;
+					if (isFinite(yStar)) {
+						results.push({ x: 0, y: yStar, label: 'y-intercept' });
+					}
+				}
+				prevVal = val;
+			}
+		}
+
+		if (deg >= 2) {
+			const deriv = coeffs.slice(1).map((c, i) => c * (i + 1));
+			const STEPS = 500;
+			let prevD = evaluatePolynomial(deriv, yMin);
+			for (let i = 1; i <= STEPS; i++) {
+				const y = yMin + (i / STEPS) * (yMax - yMin);
+				const d = evaluatePolynomial(deriv, y);
+				if (isFinite(prevD) && isFinite(d) && Math.sign(prevD) !== Math.sign(d)) {
+					let lo = y - (yMax - yMin) / STEPS, hi = y;
+					for (let j = 0; j < 30; j++) {
+						const mid = (lo + hi) / 2;
+						const midD = evaluatePolynomial(deriv, mid);
+						if (Math.sign(midD) === Math.sign(prevD)) lo = mid; else hi = mid;
+					}
+					const yStar = (lo + hi) / 2;
+					const xStar = evaluatePolynomial(coeffs, yStar);
+					if (isFinite(xStar)) {
+						// For x = f(y), label the turning point as "vertex" regardless
+						// of whether x is at a local min or max — this matches math
+						// convention where x = y² has a vertex, not a minimum/maximum.
+						results.push({ x: xStar, y: yStar, label: 'vertex' });
+					}
+				}
+				prevD = d;
+			}
+		}
+
+	} else if (type === 'circle' || type === 'ellipse') {
+		const xMin = Math.min(...pts.map(p => p.x));
+		const xMax = Math.max(...pts.map(p => p.x));
+		const yMin = Math.min(...pts.map(p => p.y));
+		const yMax = Math.max(...pts.map(p => p.y));
+		const h = (xMin + xMax) / 2;
+		const k = (yMin + yMax) / 2;
+		const a = (xMax - xMin) / 2;
+		const b = (yMax - yMin) / 2;
+		// 4 extrema: leftmost, rightmost, topmost, bottommost
+		results.push({ x: h - a, y: k, label: 'leftmost' });
+		results.push({ x: h + a, y: k, label: 'rightmost' });
+		results.push({ x: h, y: k - b, label: 'topmost' });
+		results.push({ x: h, y: k + b, label: 'bottommost' });
+		// Center
+		results.push({ x: h, y: k, label: 'center' });
+		// x-intercepts: ellipse crosses x-axis where y=0 (world)
+		const discX = 1 - ((0 - k) / b) ** 2;
+		if (discX >= 0) {
+			const dx = a * Math.sqrt(discX);
+			results.push({ x: h - dx, y: 0, label: 'x-intercept' });
+			results.push({ x: h + dx, y: 0, label: 'x-intercept' });
+		}
+		// y-intercepts: ellipse crosses y-axis where x=0 (world)
+		const discY = 1 - ((0 - h) / a) ** 2;
+		if (discY >= 0) {
+			const dy = b * Math.sqrt(discY);
+			results.push({ x: 0, y: k - dy, label: 'y-intercept' });
+			results.push({ x: 0, y: k + dy, label: 'y-intercept' });
+		}
+
+	} else if (type === 'plotted') {
+		// For user-plotted expressions, use the stored parsed fn if available
+		// Fall back to sampling snappedPoints for x and y intercepts
+		const snPts = stroke.snappedPoints;
+		if (snPts && snPts.length > 1) {
+			// x-intercepts via sign change on world y
+			let prevY = snPts[0].y;
+			for (let i = 1; i < snPts.length; i++) {
+				const cy = snPts[i].y;
+				if (isFinite(prevY) && isFinite(cy) && Math.sign(prevY) !== Math.sign(cy)) {
+					const frac = Math.abs(prevY) / (Math.abs(prevY) + Math.abs(cy));
+					const xi = snPts[i - 1].x + frac * (snPts[i].x - snPts[i - 1].x);
+					results.push({ x: xi, y: 0, label: 'x-intercept' });
+				}
+				prevY = cy;
+			}
+			// y-intercept: where x crosses 0
+			let prevX = snPts[0].x;
+			for (let i = 1; i < snPts.length; i++) {
+				const cx = snPts[i].x;
+				if (isFinite(prevX) && isFinite(cx) && Math.sign(prevX) !== Math.sign(cx)) {
+					const frac = Math.abs(prevX) / (Math.abs(prevX) + Math.abs(cx));
+					const yi = snPts[i - 1].y + frac * (snPts[i].y - snPts[i - 1].y);
+					results.push({ x: 0, y: yi, label: 'y-intercept' });
+				}
+				prevX = cx;
+			}
+			// Local extrema via sign change in dy/dx along sampled path
+			for (let i = 1; i < snPts.length - 1; i++) {
+				const dxPrev = snPts[i].x - snPts[i - 1].x;
+				const dxNext = snPts[i + 1].x - snPts[i].x;
+				const dyPrev = snPts[i].y - snPts[i - 1].y;
+				const dyNext = snPts[i + 1].y - snPts[i].y;
+				if (Math.abs(dxPrev) < 1e-9 || Math.abs(dxNext) < 1e-9) continue;
+				const slopePrev = dyPrev / dxPrev;
+				const slopeNext = dyNext / dxNext;
+				if (Math.sign(slopePrev) !== Math.sign(slopeNext)) {
+					const label = slopePrev < 0 ? 'minimum' : 'maximum';
+					results.push({ x: snPts[i].x, y: snPts[i].y, label });
+				}
+			}
+		}
+	}
+
+	// Deduplicate: remove points closer than 0.15 world units to each other
+	const deduped = [];
+	for (const pt of results) {
+		if (!isFinite(pt.x) || !isFinite(pt.y)) continue;
+		if (!inViewport(pt.x, pt.y)) continue;
+		const tooClose = deduped.some(q =>
+			Math.hypot(pt.x - q.x, pt.y - q.y) < 0.15 && pt.label === q.label
+		);
+		if (!tooClose) deduped.push(pt);
+	}
+
+	return deduped;
+}
+
+/**
  * Re-fit a polynomial in world space (no display negation).
  * Returns raw coefficients for use in buildSnappedPoints.
  */
@@ -2034,7 +2434,7 @@ function classifyCurve(stroke) {
  * - t^1 is written as "t", t^2 as "t²", t^3 as "t³"
  */
 const COEFF_EPSILON = 0.0005; // treat smaller values as zero
-const COEFF_DECIMALS = 3;     // decimal places in displayed coefficients
+const COEFF_DECIMALS = 1;     // decimal places in displayed coefficients
 const SUPERSCRIPTS = ['', '', '\u00b2', '\u00b3', '\u2074', '\u2075', '\u2076', '\u2077', '\u2078'];
 
 function formatPolynomial(varName, coeffs) {
@@ -2297,7 +2697,8 @@ function renderEquationPanel() {
 				toggleSnap.innerHTML = stroke.snapped
 					? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z"/><path d="M8 12h8M12 8v8"/></svg>`
 					: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`;
-				toggleSnap.addEventListener('click', () => {
+				toggleSnap.addEventListener('click', (e) => {
+					e.stopPropagation();
 					stroke.snapped = !stroke.snapped;
 					renderEquationPanel();
 					redraw();
@@ -2305,7 +2706,8 @@ function renderEquationPanel() {
 				card.appendChild(toggleSnap);
 			}
 
-			card.addEventListener('dblclick', () => {
+			card.addEventListener('click', (e) => {
+				if (e.target.closest('.snap-toggle')) return;
 				let expr = '';
 				if (stroke.explicitForm?.raw) {
 					expr = stroke.explicitForm.raw;
@@ -2389,6 +2791,10 @@ function applyZoom(factor, pivotSX, pivotSY) {
 	// new offset: pivot_screen = worldPivot * newScale + offset
 	xOffset = pivotSX - worldPivot.x * scale;
 	yOffset = pivotSY - worldPivot.y * scale;
+
+	// Hide key point tooltip on zoom
+	const tooltip = document.getElementById('key-point-tooltip');
+	if (tooltip) tooltip.classList.remove('visible');
 
 	updateZoomDisplay();
 	redraw();
@@ -2652,6 +3058,8 @@ function deepCopySelectedStrokes() {
 			snappedPoints: s.snappedPoints
 				? s.snappedPoints.map(p => ({ x: p.x, y: p.y }))
 				: null,
+			snapped: s.snapped,
+			explicitForm: s.explicitForm ? JSON.parse(JSON.stringify(s.explicitForm)) : null,
 		});
 	}
 	return copies;
@@ -2958,7 +3366,6 @@ canvas.addEventListener('pointerdown', (e) => {
 				anchorWorld: anchorPoints[hi],
 				origStrokes: deepCopySelectedStrokes(),
 				hasMoved: false,
-				pendingSnapshot: JSON.parse(JSON.stringify(strokes)),
 			};
 			return;
 		}
@@ -2979,7 +3386,6 @@ canvas.addEventListener('pointerdown', (e) => {
 				startWorldX: wp2.x, startWorldY: wp2.y,
 				origStrokes: deepCopySelectedStrokes(),
 				hasMoved: false,
-				pendingSnapshot: JSON.parse(JSON.stringify(strokes)),
 			};
 			renderEquationPanel();
 			renderSelectionPanel();
@@ -3018,6 +3424,33 @@ canvas.addEventListener('pointermove', (e) => {
 		coordsDisplay.textContent = `x: ${wp.x.toFixed(1)}  y: ${(-wp.y).toFixed(1)}`;
 	}
 
+	// Key point hover detection
+	const kpHit = findHoveredKeyPoint(sp.x, sp.y);
+	if (kpHit !== hoveredKeyPoint) {
+		hoveredKeyPoint = kpHit;
+		const tooltip = document.getElementById('key-point-tooltip');
+		if (tooltip) {
+			if (kpHit) {
+				const mathY = -kpHit.worldY; // convert world→math convention for display
+				tooltip.innerHTML =
+					`<span class="kp-tooltip-label">${kpHit.label}</span>` +
+					`<span class="kp-tooltip-coords">(${kpHit.worldX.toFixed(1)}, ${mathY.toFixed(1)})</span>`;
+				tooltip.style.left = e.clientX + 'px';
+				tooltip.style.top = e.clientY + 'px';
+				tooltip.classList.add('visible');
+			} else {
+				tooltip.classList.remove('visible');
+			}
+		}
+	} else if (kpHit) {
+		// Update position while still hovering same point
+		const tooltip = document.getElementById('key-point-tooltip');
+		if (tooltip) {
+			tooltip.style.left = e.clientX + 'px';
+			tooltip.style.top = e.clientY + 'px';
+		}
+	}
+
 	// Segment + knot hover detection
 	const nearSeg = findNearestSegment(sp.x, sp.y);
 	const nearKnot = findNearestKnot(sp.x, sp.y);
@@ -3028,9 +3461,9 @@ canvas.addEventListener('pointermove', (e) => {
 		// Only redraw if segment changed
 		if (!prev || prev.seg !== nearSeg.seg) redraw();
 
-		let info = `seg ${nearSeg.si + 1}/${nearSeg.segCount}  t=${nearSeg.t.toFixed(3)}`;
+		let info = `seg ${nearSeg.si + 1}/${nearSeg.segCount}  t=${nearSeg.t.toFixed(1)}`;
 		if (nearKnot) {
-			info += `  knot ${nearKnot.ki}  (${nearKnot.knot.x.toFixed(2)}, ${(-nearKnot.knot.y).toFixed(2)})`;
+			info += `  knot ${nearKnot.ki}  (${nearKnot.knot.x.toFixed(1)}, ${(-nearKnot.knot.y).toFixed(1)})`;
 		}
 		segmentDisplay.textContent = info;
 	} else {
@@ -3114,6 +3547,13 @@ canvas.addEventListener('pointermove', (e) => {
 						if (orig.snappedPoints) {
 							s.snappedPoints = orig.snappedPoints.map(p => ({ x: p.x + dx, y: p.y + dy }));
 						}
+						if (s.spline) {
+							s.spline.controlPoints = orig.points.map(p => ({ x: p.x + dx, y: p.y + dy }));
+						}
+						// Preserve snapped and explicitForm so computeKeyPoints()
+						// keeps running and recalculates intercepts from the new position
+						s.snapped = orig.snapped !== undefined ? orig.snapped : s.snapped;
+						s.explicitForm = orig.explicitForm || s.explicitForm;
 					}
 					redraw();
 				}
@@ -3141,6 +3581,16 @@ canvas.addEventListener('pointermove', (e) => {
 							y: anchorWorld.y + (p.y - anchorWorld.y) * scaleY,
 						}));
 					}
+					if (s.spline) {
+						s.spline.controlPoints = orig.points.map(p => ({
+							x: anchorWorld.x + (p.x - anchorWorld.x) * scaleX,
+							y: anchorWorld.y + (p.y - anchorWorld.y) * scaleY,
+						}));
+					}
+					// Preserve snapped and explicitForm so computeKeyPoints()
+					// keeps running and recalculates intercepts from the new position
+					s.snapped = orig.snapped !== undefined ? orig.snapped : s.snapped;
+					s.explicitForm = orig.explicitForm || s.explicitForm;
 				}
 				selectionDragState.hasMoved = true;
 				redraw();
@@ -3255,15 +3705,10 @@ canvas.addEventListener('pointerup', (e) => {
 		if (selectionDragState) {
 			const { type, hasMoved, pendingSnapshot } = selectionDragState;
 			if ((type === 'move' || type === 'handle') && hasMoved) {
-				// Push the pre-drag snapshot now that we know movement happened
-				if (pendingSnapshot) {
-					undoStack.push(pendingSnapshot);
-					if (undoStack.length > MAX_HISTORY) undoStack.shift();
-					redoStack = [];
-					updateHistoryButtons();
-				}
+				pushHistory();
+				const { origStrokes } = selectionDragState;
 				// Re-run full math pipeline on each transformed stroke
-				for (const idx of selectedIndices) {
+				for (const [idx] of origStrokes) {
 					const s = strokes[idx];
 					if (!s) continue;
 					s.snapped = false;
@@ -3312,6 +3757,9 @@ canvas.addEventListener('pointercancel', (e) => {
 
 canvas.addEventListener('pointerleave', (e) => {
 	if (!isDrawing && !panStart) coordsDisplay.textContent = '';
+	hoveredKeyPoint = null;
+	const tooltip = document.getElementById('key-point-tooltip');
+	if (tooltip) tooltip.classList.remove('visible');
 });
 
 // ─── Wheel Zoom ───────────────────────────────────────────────────────────────
@@ -3331,6 +3779,11 @@ canvas.addEventListener('wheel', (e) => {
 		// Two-finger scroll — pan
 		xOffset -= e.deltaX * modeScale;
 		yOffset -= e.deltaY * modeScale;
+
+		// Hide key point tooltip on pan
+		const tooltip = document.getElementById('key-point-tooltip');
+		if (tooltip) tooltip.classList.remove('visible');
+
 		markInteracted();
 		redraw();
 	}
@@ -3655,6 +4108,14 @@ if (csvUploadBtn && csvFileInput) {
 // ─── Keyboard Shortcuts ───────────────────────────────────────────────────────
 
 document.addEventListener('keydown', (e) => {
+	// P toggles the plot bar even when the input is focused
+	if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'p') {
+		e.preventDefault();
+		if (plotBar.classList.contains('hidden')) openPlotBar();
+		else closePlotBar();
+		return;
+	}
+
 	// Don't hijack shortcuts when user is typing in an input
 	if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
 
@@ -3673,15 +4134,21 @@ document.addEventListener('keydown', (e) => {
 		switch (e.key.toLowerCase()) {
 			case 'd': setMode('draw'); break;
 			case 'e': setMode('erase'); break;
-			case 'v':
 			case ' ':
 				e.preventDefault();
 				setMode('cursor');
 				break;
 			case '=':
 			case '+': applyZoom(ZOOM_STEP, cssW() / 2, cssH() / 2); break;
-			case '-': applyZoom(1 / ZOOM_STEP, cssW() / 2, cssH() / 2); break;
+			case '-':
+			case '_': applyZoom(1 / ZOOM_STEP, cssW() / 2, cssH() / 2); break;
 			case '0': zoomResetBtn.click(); break;
+			case 'backspace':
+				if (selectedIndices.size > 0) {
+					e.preventDefault();
+					selDeleteBtn.click();
+				}
+				break;
 		}
 	}
 });
@@ -3773,6 +4240,39 @@ if (selColorCustomBtn && selColorPickerEl) {
 
 	updateHistoryButtons();
 	console.log('[Draw2Function] Step 1.3 ready. Scale:', scale.toFixed(2), 'px/unit');
+
+	// ── Shortcuts popup ──────────────────────────────────────────────────────
+	const shortcutsPopup = document.getElementById('shortcuts-popup');
+	const shortcutsClose = document.getElementById('shortcuts-close');
+	const appNameChip    = document.getElementById('app-name-chip');
+
+	if (appNameChip && shortcutsPopup && shortcutsClose) {
+		appNameChip.style.cursor = 'pointer';
+
+		appNameChip.addEventListener('click', (e) => {
+			// Don't re-trigger if the click is inside the popup itself
+			if (e.target.closest('#shortcuts-popup')) return;
+			e.stopPropagation(); // Prevent bubbling to document listener
+			shortcutsPopup.classList.toggle('hidden');
+		});
+
+		shortcutsClose.addEventListener('click', (e) => {
+			e.stopPropagation();
+			shortcutsPopup.classList.add('hidden');
+		});
+
+		// Close on outside click
+		document.addEventListener('click', (e) => {
+			if (!appNameChip.contains(e.target)) {
+				shortcutsPopup.classList.add('hidden');
+			}
+		});
+
+		// Close on Escape
+		document.addEventListener('keydown', (e) => {
+			if (e.key === 'Escape') shortcutsPopup.classList.add('hidden');
+		});
+	}
 })();
 
 // ─── Public API (for Step 2) ──────────────────────────────────────────────────
@@ -3900,7 +4400,7 @@ function exportLastStrokeAsCSV() {
 	if (validPts.length === 0) return;
 
 	// World y is screen-down; CSV convention is math-up, so negate y on export
-	const rows = validPts.map(p => `${p.x.toFixed(6)},${(-p.y).toFixed(6)}`);
+	const rows = validPts.map(p => `${p.x.toFixed(1)},${(-p.y).toFixed(1)}`);
 
 	const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
 	const a = document.createElement('a');

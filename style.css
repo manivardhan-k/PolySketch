@@ -157,6 +157,7 @@ body {
 #app-name-chip {
   top: 24px;
   left: 24px;
+  z-index: 11;
   padding: 12px 18px;
   display: flex;
   align-items: center;
@@ -198,6 +199,7 @@ body {
 }
 
 #app-name-chip .pane-logo-text {
+  user-select: none;
   font-family: var(--font-head);
   font-size: 18px;
   font-weight: 1000;
@@ -214,6 +216,7 @@ body {
   left: 24px;
   bottom: calc(var(--status-h) + 24px);
   display: flex;
+  z-index: 10;
   flex-direction: column;
   align-items: center;
   padding: 12px 6px;
@@ -792,10 +795,10 @@ body {
 
 #add-fn-btn:hover {
   transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
-  background-color: rgba(255, 255, 255, 0.2);
-  /* subtle glass highlight */
-  border: 1px solid var(--ghost-border-hover);
+  box-shadow: 0 4px 12px rgba(81, 130, 200, 0.25);
+  background-color: rgba(81, 130, 200, 0.12);
+  border: 1px solid rgba(81, 130, 200, 0.35);
+  color: #4a7fc1;
 }
 
 /* ===================================================
@@ -1034,9 +1037,9 @@ body {
   box-shadow: 0 2px 8px rgba(154, 74, 42, 0.25);
 }
 
-#mode-pan.active {
-  background: linear-gradient(135deg, #1a6b5a, #145248);
-  box-shadow: 0 2px 8px rgba(20, 82, 72, 0.25);
+#mode-cursor.active {
+  background: linear-gradient(135deg, #2d6a4f, #1b4332);
+  box-shadow: 0 2px 8px rgba(45, 106, 79, 0.28);
 }
 
 /* Erase sub-mode */
@@ -1670,7 +1673,179 @@ body {
 
   #mode-draw span,
   #mode-erase span,
-  #mode-pan span {
+  #mode-cursor span {
     display: none;
   }
+}
+
+/* ===================================================
+   Key Points Tooltip
+   =================================================== */
+
+#key-point-tooltip {
+  position: fixed;
+  pointer-events: none;
+  z-index: 200;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  background: rgba(246, 250, 254, 0.82);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.60);
+  border-radius: var(--radius-md);
+  box-shadow:
+    0 4px 16px rgba(60, 80, 100, 0.14),
+    0 1px 4px rgba(60, 80, 100, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.70);
+  white-space: nowrap;
+  transform: translate(14px, -50%);
+  transition: opacity 0.12s ease;
+}
+
+#key-point-tooltip.visible {
+  display: flex;
+}
+
+.kp-tooltip-label {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.kp-tooltip-coords {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+/* ===================================================
+   Shortcuts Popup
+   =================================================== */
+#shortcuts-popup {
+  position: fixed;
+  top: 90px;
+  left: 24px;
+  z-index: 100;
+  width: 260px;
+
+  /* Subtle toolbar-like glassmorphism */
+  background: rgba(243, 248, 253, 0.58);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.50);
+  border-radius: 40px;
+  box-shadow:
+    0 2px 10px rgba(60, 80, 100, 0.10),
+    0 1px 3px rgba(60, 80, 100, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.58);
+
+  padding: 16px;
+  animation: shortcutsEnter 0.18s ease forwards;
+}
+
+@keyframes shortcutsEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.shortcuts-popup.hidden {
+  display: none;
+}
+
+.shortcuts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.shortcuts-title {
+  font-family: var(--font-head);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: 0.01em;
+}
+
+.shortcuts-close-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+
+.shortcuts-close-btn:hover {
+  color: var(--text-primary);
+  background: rgba(81, 95, 116, 0.08);
+}
+
+.shortcuts-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.shortcuts-section-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-top: 10px;
+  margin-bottom: 2px;
+}
+
+.shortcuts-section-label:first-child {
+  margin-top: 0;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 0;
+}
+
+.shortcut-row span {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-left: auto;
+}
+
+kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  background: rgba(246, 250, 254, 0.90);
+  border: 1px solid rgba(120, 148, 168, 0.30);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(60, 80, 100, 0.10);
+  white-space: nowrap;
+  min-width: 20px;
 }
