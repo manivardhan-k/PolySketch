@@ -56,6 +56,9 @@ let isPartialErasing = false; // true while pointer is held down in partial-eras
 let dimOpacity = 1.0;
 let dimOpacityTarget = 1.0;
 let dimAnimHandle = null;
+const DIM_DURATION_MS = 180;
+let _dimAnimStart = null;
+let _dimAnimFrom = 1.0;
 
 let undoStack = []; // array of strokes[] snapshots
 let redoStack = [];
@@ -1053,28 +1056,47 @@ function evaluatePolynomial(coeffs, t) {
 
 // ─── Isolation Animations ───────────────────────────────────────────────────
 
-function animateDimOpacity() {
-	const SPEED = 0.12; // fraction of remaining distance per frame (~120ms)
-	const diff = dimOpacityTarget - dimOpacity;
-
-	if (Math.abs(diff) < 0.005) {
-		dimOpacity = dimOpacityTarget;
-		dimAnimHandle = null;
-		redraw();
-		return;
+function animateDimOpacity(timestamp) {
+	if (_dimAnimStart === null) {
+		_dimAnimStart = timestamp;
+		_dimAnimFrom = dimOpacity;
 	}
 
-	dimOpacity += diff * SPEED;
+	const elapsed = timestamp - _dimAnimStart;
+	const progress = Math.min(elapsed / DIM_DURATION_MS, 1.0);
+
+	// Ease-in-out cubic: smoothstep
+	const t = progress * progress * (3 - 2 * progress);
+
+	dimOpacity = _dimAnimFrom + t * (dimOpacityTarget - _dimAnimFrom);
+
 	redraw();
-	dimAnimHandle = requestAnimationFrame(animateDimOpacity);
+
+	if (progress < 1.0) {
+		dimAnimHandle = requestAnimationFrame(animateDimOpacity);
+	} else {
+		dimOpacity = dimOpacityTarget;
+		_dimAnimFrom = dimOpacityTarget;
+		dimAnimHandle = null;
+		_dimAnimStart = null;
+		redraw();
+	}
 }
 
 function startDimAnimation(targetOpacity) {
 	if (dimOpacityTarget === targetOpacity) return;
 	dimOpacityTarget = targetOpacity;
+
+	// Reset the animation start so the new direction animates over a full
+	// DIM_DURATION_MS from the current opacity value, not a stale midpoint.
+	_dimAnimStart = null;
+	_dimAnimFrom = dimOpacity;
+
 	if (!dimAnimHandle) {
 		dimAnimHandle = requestAnimationFrame(animateDimOpacity);
 	}
+	// If an animation is already running, it will pick up _dimAnimStart = null
+	// on its next frame and restart from the current opacity toward the new target.
 }
 
 /**
@@ -2634,8 +2656,15 @@ function renderEquationPanel() {
 				startDimAnimation(0.28);
 			});
 			card.addEventListener('mouseleave', () => {
-				hoveredStrokeIndex = null;
-				startDimAnimation(1.0); // always restore — selection does not affect this
+				startDimAnimation(1.0);
+				// Delay clearing hoveredStrokeIndex until animation completes
+				// so redraw() continues using dimOpacity during fade-out.
+				const clearIdx = idx;
+				setTimeout(() => {
+					if (hoveredStrokeIndex === clearIdx) {
+						hoveredStrokeIndex = null;
+					}
+				}, DIM_DURATION_MS + 20);
 			});
 			card.addEventListener('click', (e) => {
 				if (e.target.closest('.snap-toggle')) return;
@@ -4300,7 +4329,7 @@ if (selColorCustomBtn && selColorPickerEl) {
 	// ── Shortcuts popup ──────────────────────────────────────────────────────
 	const shortcutsPopup = document.getElementById('shortcuts-popup');
 	const shortcutsClose = document.getElementById('shortcuts-close');
-	const appNameChip    = document.getElementById('app-name-chip');
+	const appNameChip = document.getElementById('app-name-chip');
 
 	if (appNameChip && shortcutsPopup && shortcutsClose) {
 		appNameChip.style.cursor = 'pointer';
