@@ -68,6 +68,10 @@ const MAX_HISTORY = 50;
 let selectedIndices = new Set();
 /** Active drag/transform state in cursor mode. */
 let selectionDragState = null;
+// Timer to defer showing the selection panel — cancelled on dblclick to prevent flash
+let _selPanelRevealTimer = null;
+let _plotBarCloseTimer = null;
+let _isDoubleClickPending = false;
 // Tracks which key point (if any) the pointer is hovering over
 let hoveredKeyPoint = null; // { worldX, worldY, label, color } | null
 
@@ -181,7 +185,7 @@ function rehydrateImage(ser) {
 function restoreSnapshot(snapshot) {
 	// Support both old-format (bare array) and new-format ({ strokes, images })
 	const strokeSnap = Array.isArray(snapshot) ? snapshot : (snapshot.strokes || []);
-	const imageSnap  = Array.isArray(snapshot) ? [] : (snapshot.images || []);
+	const imageSnap = Array.isArray(snapshot) ? [] : (snapshot.images || []);
 
 	strokes = strokeSnap.map(s => {
 		normalizeStroke(s);
@@ -823,7 +827,7 @@ function redraw() {
 	renderOverlayImages();
 
 	// Now draw strokes, applying dim only to non-focused strokes
-	const focusIdx = hoveredStrokeIndex; // hover only — selection handled separately
+	const focusIdx = hoveredStrokeIndex !== null ? hoveredStrokeIndex : editingStrokeIndex;
 	const isAnyHovered = focusIdx !== null;
 
 	for (let i = 0; i < strokes.length; i++) {
@@ -865,7 +869,18 @@ function renderKeyPoints() {
 
 		const isAnyHovered = hoveredStrokeIndex !== null;
 		const isFocused = (i === hoveredStrokeIndex);
-		const alpha = (isAnyHovered && !isFocused) ? dimOpacity : 1.0;
+
+		const isEditingActive = editingStrokeIndex !== null;
+		const isEditingFocused = (i === editingStrokeIndex);
+
+		let alpha;
+		if (isEditingActive) {
+			alpha = isEditingFocused ? 1.0 : dimOpacity;
+		} else if (isAnyHovered) {
+			alpha = isFocused ? 1.0 : dimOpacity;
+		} else {
+			alpha = 1.0;
+		}
 
 		ctx.save();
 		ctx.globalAlpha = alpha;
@@ -901,6 +916,23 @@ function renderKeyPoints() {
  * or null if none.
  */
 function findHoveredKeyPoint(sx, sy) {
+	if (editingStrokeIndex !== null) {
+		// Only allow key point hover detection on the stroke being edited
+		const filteredStrokes = [strokes[editingStrokeIndex]].filter(Boolean);
+		for (const stroke of filteredStrokes) {
+			if (!stroke.explicitForm || !stroke.snapped) continue;
+			const keyPts = computeKeyPoints(stroke);
+			for (const kp of keyPts) {
+				const sp = worldToScreen(kp.x, kp.y);
+				const d = Math.hypot(sp.x - sx, sp.y - sy);
+				if (d < 14) {
+					return { worldX: kp.x, worldY: kp.y, label: kp.label, color: stroke.color };
+				}
+			}
+		}
+		return null;
+	}
+
 	const HIT_RADIUS = 14; // screen px
 	let best = null;
 	let bestD = Infinity;
@@ -1262,6 +1294,9 @@ function animateDimOpacity(timestamp) {
 }
 
 function startDimAnimation(targetOpacity) {
+	if (editingStrokeIndex !== null && targetOpacity === 1.0) {
+		targetOpacity = 0.28;
+	}
 	if (dimOpacityTarget === targetOpacity) return;
 	dimOpacityTarget = targetOpacity;
 
@@ -1790,23 +1825,42 @@ function commitPlottedStroke(stroke) {
 // ── Plot bar open/close ──────────────────────────────────────────────────────
 
 function openPlotBar(prefillExpr, strokeIdx) {
+	const alreadyOpen = !plotBar.classList.contains('hidden');
+
 	editingStrokeIndex = strokeIdx !== undefined ? strokeIdx : null;
 	plotInput.value = prefillExpr || '';
-	plotBar.classList.remove('hidden');
-	plotInput.focus();
-	plotInput.select();
+
+	if (alreadyOpen) {
+		// Already visible — just swap the content in-place, no animation flash
+		plotInput.focus();
+		plotInput.select();
+	} else {
+		plotBar.classList.remove('hidden');
+		plotInput.focus();
+		plotInput.select();
+	}
+
 	const addFnBtn = document.getElementById('add-fn-btn');
 	if (addFnBtn && editingStrokeIndex === null) addFnBtn.classList.add('active');
+
+	if (editingStrokeIndex !== null) {
+		startDimAnimation(0.28);
+	}
 }
 
 function closePlotBar() {
+	const wasEditing = editingStrokeIndex !== null;
 	plotBar.classList.add('hidden');
 	plotInput.value = '';
 	editingStrokeIndex = null;
-	// Remove editing highlight from all cards
 	document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
 	const addFnBtn = document.getElementById('add-fn-btn');
 	if (addFnBtn) addFnBtn.classList.remove('active');
+
+	if (wasEditing) {
+		if (hoveredStrokeIndex === null) startDimAnimation(1.0);
+		else startDimAnimation(0.28);
+	}
 }
 
 function tryPlot() {
@@ -2777,48 +2831,56 @@ function renderEquationPanel() {
 			// Update equation text lines
 			const body = card.querySelector('.eq-body');
 			if (body) {
-				// Clear and repopulate body text only
-				body.innerHTML = '';
+				// Prevent rebuilding the DOM on every render to ensure double-click works!
+				const eqStr = JSON.stringify(stroke.equationStrings);
+				if (body.dataset.eqStr !== eqStr) {
+					body.dataset.eqStr = eqStr;
+					body.innerHTML = '';
 
-				if (stroke.equationStrings.explicit) {
-					const explicitLine = document.createElement('div');
-					explicitLine.className = 'eq-line';
-					explicitLine.textContent = stroke.equationStrings.explicit;
-					body.appendChild(explicitLine);
-				} else {
-					if (stroke.equationStrings.x) {
-						const xLine = document.createElement('div');
-						xLine.className = 'eq-line';
-						xLine.textContent = stroke.equationStrings.x;
-						body.appendChild(xLine);
+					if (stroke.equationStrings.explicit) {
+						const explicitLine = document.createElement('div');
+						explicitLine.className = 'eq-line';
+						explicitLine.textContent = stroke.equationStrings.explicit;
+						body.appendChild(explicitLine);
+					} else {
+						if (stroke.equationStrings.x) {
+							const xLine = document.createElement('div');
+							xLine.className = 'eq-line';
+							xLine.textContent = stroke.equationStrings.x;
+							body.appendChild(xLine);
+						}
+						if (stroke.equationStrings.y) {
+							const yLine = document.createElement('div');
+							yLine.className = 'eq-line';
+							yLine.textContent = stroke.equationStrings.y;
+							body.appendChild(yLine);
+						}
 					}
-					if (stroke.equationStrings.y) {
-						const yLine = document.createElement('div');
-						yLine.className = 'eq-line';
-						yLine.textContent = stroke.equationStrings.y;
-						body.appendChild(yLine);
-					}
-				}
 
-				if (stroke.equationStrings.note) {
-					stroke.equationStrings.note.split('\n').forEach(line => {
-						const noteLine = document.createElement('div');
-						noteLine.className = 'eq-line';
-						noteLine.style.color = 'var(--text-muted)';
-						noteLine.style.fontSize = '0.78rem';
-						noteLine.textContent = line;
-						body.appendChild(noteLine);
-					});
+					if (stroke.equationStrings.note) {
+						stroke.equationStrings.note.split('\n').forEach(line => {
+							const noteLine = document.createElement('div');
+							noteLine.className = 'eq-line';
+							noteLine.style.color = 'var(--text-muted)';
+							noteLine.style.fontSize = '0.78rem';
+							noteLine.textContent = line;
+							body.appendChild(noteLine);
+						});
+					}
 				}
 			}
 
 			// Update snap toggle state
 			const snapToggle = card.querySelector('.snap-toggle');
 			if (snapToggle && stroke.explicitForm) {
-				snapToggle.title = stroke.snapped ? 'Show original' : 'Snap to curve';
-				snapToggle.innerHTML = stroke.snapped
-					? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z"/><path d="M8 12h8M12 8v8"/></svg>`
-					: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+				const snappedStr = String(stroke.snapped);
+				if (snapToggle.dataset.snapped !== snappedStr) {
+					snapToggle.dataset.snapped = snappedStr;
+					snapToggle.title = stroke.snapped ? 'Show original' : 'Snap to curve';
+					snapToggle.innerHTML = stroke.snapped
+						? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z"/><path d="M8 12h8M12 8v8"/></svg>`
+						: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+				}
 			}
 
 		} else {
@@ -2846,22 +2908,32 @@ function renderEquationPanel() {
 			});
 			card.addEventListener('click', (e) => {
 				if (e.target.closest('.snap-toggle')) return;
-				e.preventDefault(); // prevent shift+click from selecting card text
+				e.preventDefault();
 
 				if (e.shiftKey) {
 					if (selectedIndices.has(idx)) selectedIndices.delete(idx);
 					else selectedIndices.add(idx);
 				} else {
-					// If already the only selection, deselect. Otherwise select solely this one.
-					if (selectedIndices.size === 1 && selectedIndices.has(idx)) {
-						selectedIndices.clear();
-					} else {
-						selectedIndices = new Set([idx]);
+					if (mode !== 'cursor') setMode('cursor');
+					selectedIndices = new Set([idx]);
+					if (selectedImageIndex !== null) {
+						selectedImageIndex = null;
+						imageDragState = null;
+						renderImagePanel();
 					}
 				}
 
 				renderEquationPanel();
-				renderSelectionPanel();
+				// Use a single unified timer for both actions so they coordinate correctly
+				clearTimeout(_selPanelRevealTimer);
+				_selPanelRevealTimer = setTimeout(() => {
+					if (!_isDoubleClickPending) {
+						if (!plotBar.classList.contains('hidden') && editingStrokeIndex !== idx) {
+							closePlotBar();
+						}
+						renderSelectionPanel();
+					}
+				}, 220);
 				redraw();
 			});
 
@@ -2876,6 +2948,7 @@ function renderEquationPanel() {
 
 			const body = document.createElement('div');
 			body.className = 'eq-body';
+			body.dataset.eqStr = JSON.stringify(stroke.equationStrings);
 
 			if (stroke.equationStrings.explicit) {
 				const explicitLine = document.createElement('div');
@@ -2927,8 +3000,22 @@ function renderEquationPanel() {
 				card.appendChild(toggleSnap);
 			}
 
-			card.addEventListener('click', (e) => {
+			card.addEventListener('dblclick', (e) => {
 				if (e.target.closest('.snap-toggle')) return;
+
+				_isDoubleClickPending = true;
+				clearTimeout(_selPanelRevealTimer);
+				_selPanelRevealTimer = null;
+
+				selectedIndices.clear();
+				selectionDragState = null;
+				if (selectedImageIndex !== null) {
+					selectedImageIndex = null;
+					imageDragState = null;
+					renderImagePanel();
+				}
+				renderSelectionPanel();
+
 				let expr = '';
 				if (stroke.explicitForm?.raw) {
 					expr = stroke.explicitForm.raw;
@@ -2938,9 +3025,24 @@ function renderEquationPanel() {
 				} else if (stroke.equationStrings?.explicit) {
 					expr = eqToTypable(stroke.equationStrings.explicit, 'xy');
 				}
+
 				document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
 				card.classList.add('editing');
-				openPlotBar(expr, idx);
+
+				if (!plotBar.classList.contains('hidden')) {
+					// Plot bar already open — swap content in-place, no close/reopen
+					editingStrokeIndex = idx;
+					plotInput.value = expr;
+					plotInput.focus();
+					plotInput.select();
+					startDimAnimation(0.28);
+				} else {
+					openPlotBar(expr, idx);
+				}
+
+				renderEquationPanel();
+				redraw();
+				setTimeout(() => { _isDoubleClickPending = false; }, 0);
 			});
 
 			equationList.appendChild(card);
@@ -3627,7 +3729,12 @@ canvas.addEventListener('pointerdown', (e) => {
 				hasMoved: false,
 			};
 			renderEquationPanel();
-			renderSelectionPanel();
+			clearTimeout(_selPanelRevealTimer);
+			_selPanelRevealTimer = setTimeout(() => {
+				if (!_isDoubleClickPending) {
+					renderSelectionPanel();
+				}
+			}, 220);
 			renderImagePanel();
 			redraw();
 			return;
@@ -4135,6 +4242,59 @@ canvas.addEventListener('pointercancel', (e) => {
 	redraw();
 });
 
+canvas.addEventListener('dblclick', (e) => {
+	if (mode === 'cursor') {
+		const sp = getScreenPoint(e);
+		const hitIdx = findStrokeAtScreenPoint(sp.x, sp.y);
+		if (hitIdx !== -1) {
+			const stroke = strokes[hitIdx];
+
+			_isDoubleClickPending = true;
+			clearTimeout(_selPanelRevealTimer);
+			_selPanelRevealTimer = null;
+
+			selectedIndices.clear();
+			selectionDragState = null;
+			if (selectedImageIndex !== null) {
+				selectedImageIndex = null;
+				imageDragState = null;
+				renderImagePanel();
+			}
+			renderSelectionPanel();
+
+			let expr = '';
+			if (stroke.explicitForm?.raw) {
+				expr = stroke.explicitForm.raw;
+			} else if (stroke.explicitForm?.eq) {
+				const orientation = stroke.explicitForm.type?.endsWith('-x') ? 'yx' : 'xy';
+				expr = eqToTypable(stroke.explicitForm.eq, orientation);
+			} else if (stroke.equationStrings?.explicit) {
+				expr = eqToTypable(stroke.equationStrings.explicit, 'xy');
+			}
+
+			document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+			document.querySelectorAll('.eq-card').forEach(c => {
+				if (parseInt(c.getAttribute('data-stroke-index'), 10) === hitIdx) {
+					c.classList.add('editing');
+				}
+			});
+
+			if (!plotBar.classList.contains('hidden')) {
+				editingStrokeIndex = hitIdx;
+				plotInput.value = expr;
+				plotInput.focus();
+				plotInput.select();
+				startDimAnimation(0.28);
+			} else {
+				openPlotBar(expr, hitIdx);
+			}
+			renderEquationPanel();
+			redraw();
+			setTimeout(() => { _isDoubleClickPending = false; }, 0);
+		}
+	}
+});
+
 canvas.addEventListener('pointerleave', (e) => {
 	if (!isDrawing && !panStart) coordsDisplay.textContent = '';
 	hoveredKeyPoint = null;
@@ -4414,6 +4574,16 @@ document.getElementById('add-fn-btn').addEventListener('click', () => {
 	if (!plotBar.classList.contains('hidden') && editingStrokeIndex === null) {
 		closePlotBar();
 	} else {
+		// Clear other selections so the UI doesn't visually overlap
+		if (selectedIndices.size > 0 || selectedImageIndex !== null) {
+			selectedIndices.clear();
+			selectedImageIndex = null;
+			imageDragState = null;
+			renderEquationPanel();
+			renderSelectionPanel();
+			renderImagePanel();
+			redraw();
+		}
 		editingStrokeIndex = null;
 		document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
 		openPlotBar();
@@ -4544,6 +4714,98 @@ if (csvUploadBtn && csvFileInput) {
 	});
 })();
 
+async function traceImageCurves() {
+	const oi = overlayImages[selectedImageIndex];
+	if (!oi) return;
+
+	const btn = document.getElementById('img-trace-btn');
+	if (btn) { btn.textContent = 'Detecting…'; btn.disabled = true; }
+
+	// Draw image to offscreen canvas to get base64
+	const offscreen = document.createElement('canvas');
+	offscreen.width = oi.img.naturalWidth;
+	offscreen.height = oi.img.naturalHeight;
+	const offCtx = offscreen.getContext('2d');
+	offCtx.drawImage(oi.img, 0, 0);
+	const base64 = offscreen.toDataURL('image/jpeg', 0.85).split(',')[1];
+
+	const TRACE_PROMPT = `This image shows a mathematical graph or plot. 
+Identify every clearly visible curve: lines, parabolas, cubics, circles, ellipses, sine waves, etc.
+For each curve return a JSON array item with:
+  - "equation": a string the user could type (e.g. "y = x^2 - 1", "x = y^2 + 2", "y = 2*x - 3")
+  - "type": short name e.g. "parabola", "line", "circle"
+Use standard math convention: positive y is up.
+Return ONLY a valid JSON array, no markdown, no explanation. Example:
+[{"type":"parabola","equation":"y = x^2"},{"type":"line","equation":"y = 2*x - 1"}]`;
+
+	try {
+		// Dynamically import the Gemini SDK from esm.sh
+		const { GoogleGenAI } = await import('https://esm.sh/@google/genai');
+		const ai = new GoogleGenAI({ apiKey: 'YOUR_GEMINI_API_KEY' });
+
+		const response = await ai.models.generateContent({
+			model: 'gemini-3-flash-preview',
+			contents: [
+				{
+					role: 'user',
+					parts: [
+						{ text: TRACE_PROMPT },
+						{
+							inlineData: {
+								mimeType: 'image/jpeg',
+								data: base64
+							}
+						}
+					]
+				}
+			]
+		});
+
+		const raw = response.text || '';
+
+		// Strip any accidental markdown fences
+		const clean = raw.replace(/```json|```/g, '').trim();
+		const curves = JSON.parse(clean);
+
+		if (!Array.isArray(curves) || curves.length === 0) {
+			throw new Error('No curves returned');
+		}
+
+		pushHistory();
+		const TRACE_COLORS = ['#b22222', '#046307', '#5b0080', '#00113a', '#d4af37', '#5c4033'];
+
+		curves.forEach((curve, i) => {
+			const expr = curve.equation;
+			if (!expr) return;
+			const parsed = parseExpressionInput(expr);
+			if (!parsed) return;
+			const color = TRACE_COLORS[i % TRACE_COLORS.length];
+			const stroke = buildPlottedStroke(parsed, color, 2);
+			if (!stroke) return;
+
+			normalizeStroke(stroke);
+			resampleStroke(stroke);
+			buildCatmullRomSpline(stroke);
+			classifyCurve(stroke);
+			recognizeExplicitForm(stroke);
+			stroke.explicitForm = { type: curve.type || 'plotted', eq: expr, rmse: 0, raw: expr };
+			buildSnappedPoints(stroke);
+			stroke.equationStrings = { explicit: `${curve.type || ''}: ${expr}`, x: null, y: null, note: '' };
+			strokes.push(stroke);
+		});
+
+		updateStrokeCount();
+		renderEquationPanel();
+		redraw();
+
+	} catch (err) {
+		console.error('[Draw2Function] traceImageCurves error:', err);
+		alert('Could not detect curves: ' + err.message);
+	} finally {
+		if (btn) { btn.textContent = 'Trace curves'; btn.disabled = false; }
+	}
+}
+
 // ─── Image Panel Controls ─────────────────────────────────────────────────────
 
 (function () {
@@ -4575,6 +4837,11 @@ if (csvUploadBtn && csvFileInput) {
 			renderImagePanel();
 			redraw();
 		});
+	}
+
+	const traceBtn = document.getElementById('img-trace-btn');
+	if (traceBtn) {
+		traceBtn.addEventListener('click', traceImageCurves);
 	}
 })();
 
@@ -4932,3 +5199,42 @@ function addEquation(equationText, color) {
   `;
 	equationList.appendChild(card);
 }
+
+// Global click outside listener to cleanly deselect when clicking empty spaces
+document.addEventListener('click', (e) => {
+	const isPlotBar = e.target.closest('#plot-bar');
+	const isEqCard = e.target.closest('.eq-card');
+
+	if (!isPlotBar && !isEqCard && !e.target.closest('#add-fn-btn') && !plotBar.classList.contains('hidden')) {
+		clearTimeout(_selPanelRevealTimer);
+		_selPanelRevealTimer = setTimeout(() => {
+			if (!_isDoubleClickPending) {
+				closePlotBar();
+			}
+		}, 220);
+	}
+
+	// If the user interacted with a dedicated component, let its specific handler run
+	if (isEqCard ||
+		e.target.closest('#drawing-canvas') ||
+		e.target.closest('.toolbar') ||
+		isPlotBar ||
+		e.target.closest('button')) {
+		return;
+	}
+
+	// Deselect curve/image
+	if (selectedIndices.size > 0 || selectedImageIndex !== null) {
+		selectedIndices.clear();
+		selectedImageIndex = null;
+		imageDragState = null;
+		cleared = true;
+	}
+
+	if (cleared) {
+		renderEquationPanel();
+		renderSelectionPanel();
+		renderImagePanel();
+		redraw();
+	}
+});

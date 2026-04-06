@@ -679,17 +679,14 @@ body {
   box-shadow: var(--shadow-sm);
 }
 
-.eq-card.editing {
-  outline-color: var(--accent-light);
-  box-shadow: 0 0 0 2px var(--accent-glow);
-}
-
+.eq-card.editing,
 .eq-card.selected {
   outline-color: var(--accent);
   background: rgba(81, 95, 116, 0.08);
   box-shadow: 0 0 0 2px var(--accent-glow);
 }
 
+.eq-card.editing:hover,
 .eq-card.selected:hover {
   background: rgba(81, 95, 116, 0.12);
 }
@@ -1471,7 +1468,7 @@ body {
 
 #selection-panel {
   position: absolute;
-  bottom: 68px;
+  bottom: 74px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -1488,7 +1485,7 @@ body {
     0 1px 4px rgba(60, 80, 100, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.60);
   z-index: 20;
-  animation: selPanelEnter 0.2s ease forwards;
+  animation: selPanelEnter 0.15s ease forwards;
   white-space: nowrap;
 }
 
@@ -1600,7 +1597,8 @@ body {
   margin: 0 2px;
 }
 
-.sel-delete-btn {
+.sel-delete-btn,
+.sel-action-btn {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1621,12 +1619,19 @@ body {
   color: var(--danger);
 }
 
+.sel-action-btn:hover,
+#img-trace-btn:hover {
+  background: rgba(234, 179, 8, 0.15);
+  border-color: rgba(234, 179, 8, 0.3);
+  color: #eab308;
+}
+
 /* ===================================================
    Image Panel (overlay image controls)
    =================================================== */
 #image-panel {
   position: absolute;
-  bottom: 112px; /* sits above #selection-panel */
+  bottom: 74px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
