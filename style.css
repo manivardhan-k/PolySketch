@@ -1731,7 +1731,7 @@ body {
   top: 90px;
   left: 24px;
   z-index: 100;
-  width: 260px;
+  width: 420px;
 
   /* Subtle toolbar-like glassmorphism */
   background: rgba(243, 248, 253, 0.58);
@@ -1802,6 +1802,27 @@ body {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+
+.shortcuts-columns {
+  display: flex;
+  flex-direction: row;
+  gap: 0;
+}
+
+.shortcuts-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.shortcuts-col-divider {
+  width: 1px;
+  background: var(--ghost-border);
+  margin: 0 12px;
+  flex-shrink: 0;
 }
 
 .shortcuts-section-label {
