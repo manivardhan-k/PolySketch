@@ -124,6 +124,19 @@ function pushHistory() {
 	updateHistoryButtons();
 }
 
+/**
+ * Push an already-serialized snapshot directly onto the undo stack.
+ * Used by move/resize drag operations where origStrokes was captured
+ * at drag-start (pre-modification) and must become the undo state.
+ * @param {object[]} snapshot — deep copy of strokes[] before the change
+ */
+function pushHistorySnapshot(snapshot) {
+	undoStack.push(snapshot);
+	if (undoStack.length > MAX_HISTORY) undoStack.shift();
+	redoStack = [];
+	updateHistoryButtons();
+}
+
 /** Restore a snapshot into strokes[] and re-run display pipeline. */
 function restoreSnapshot(snapshot) {
 	strokes = snapshot.map(s => {
@@ -2699,6 +2712,7 @@ function renderEquationPanel() {
 					: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`;
 				toggleSnap.addEventListener('click', (e) => {
 					e.stopPropagation();
+					pushHistory();
 					stroke.snapped = !stroke.snapped;
 					renderEquationPanel();
 					redraw();
@@ -3201,6 +3215,8 @@ function updateSelectionSwatchActive(color) {
 }
 
 function applyColorToSelection(color) {
+	if (selectedIndices.size === 0) return;
+	pushHistory();
 	for (const idx of selectedIndices) {
 		if (strokes[idx]) strokes[idx].color = color;
 	}
@@ -3684,6 +3700,8 @@ canvas.addEventListener('pointerup', (e) => {
 				}
 			} else {
 				// ── New stroke ──
+				// Snapshot BEFORE committing so undo correctly removes this stroke.
+				pushHistory();
 				normalizeStroke(currentStroke);          // Step 2.1: remove near-duplicates
 				resampleStroke(currentStroke);            // Step 2.2: uniform arc-length samples
 				buildCatmullRomSpline(currentStroke);     // Step 3.1: centripetal Catmull-Rom spline
@@ -3703,10 +3721,29 @@ canvas.addEventListener('pointerup', (e) => {
 		redraw();
 	} else if (mode === 'cursor') {
 		if (selectionDragState) {
-			const { type, hasMoved, pendingSnapshot } = selectionDragState;
+			const { type, hasMoved } = selectionDragState;
 			if ((type === 'move' || type === 'handle') && hasMoved) {
-				pushHistory();
+				// origStrokes was captured at drag-start (pre-modification).
+				// Serialize it directly as the undo snapshot so undoing reverts
+				// to the positions the strokes had BEFORE the drag began.
 				const { origStrokes } = selectionDragState;
+				const preSnapshot = JSON.parse(JSON.stringify(strokes)).map((s, i) => {
+					if (origStrokes.has(i)) {
+						const orig = origStrokes.get(i);
+						return Object.assign({}, s, {
+							points: orig.points.map(p => ({ x: p.x, y: p.y })),
+							snappedPoints: orig.snappedPoints
+								? orig.snappedPoints.map(p => ({ x: p.x, y: p.y }))
+								: null,
+							snapped: orig.snapped,
+							explicitForm: orig.explicitForm
+								? JSON.parse(JSON.stringify(orig.explicitForm))
+								: null,
+						});
+					}
+					return s;
+				});
+				pushHistorySnapshot(preSnapshot);
 				// Re-run full math pipeline on each transformed stroke
 				for (const [idx] of origStrokes) {
 					const s = strokes[idx];
@@ -3898,21 +3935,29 @@ document.getElementById('import-canvas-input').addEventListener('change', (e) =>
 
 undoBtn.addEventListener('click', () => {
 	if (undoStack.length === 0) return;
-	redoStack.push(JSON.parse(JSON.stringify(strokes)));
+	// Snapshot current strokes as the redo state BEFORE restoring
+	const currentSnapshot = JSON.parse(JSON.stringify(strokes));
+	redoStack.push(currentSnapshot);
 	if (redoStack.length > MAX_HISTORY) redoStack.shift();
-	if (editingStrokeIndex !== null && editingStrokeIndex >= undoStack[undoStack.length - 1].length) {
+	const snapshot = undoStack.pop();
+	// If editingStrokeIndex no longer valid in the restored state, close plot bar
+	if (editingStrokeIndex !== null && editingStrokeIndex >= snapshot.length) {
 		closePlotBar();
 	}
-	const snapshot = undoStack.pop();
 	restoreSnapshot(snapshot);
 	updateHistoryButtons();
 });
 
 redoBtn.addEventListener('click', () => {
 	if (redoStack.length === 0) return;
+	// Snapshot current strokes as the undo state BEFORE restoring
 	undoStack.push(JSON.parse(JSON.stringify(strokes)));
 	if (undoStack.length > MAX_HISTORY) undoStack.shift();
 	const snapshot = redoStack.pop();
+	// If editingStrokeIndex no longer valid in the restored state, close plot bar
+	if (editingStrokeIndex !== null && editingStrokeIndex >= snapshot.length) {
+		closePlotBar();
+	}
 	restoreSnapshot(snapshot);
 	updateHistoryButtons();
 });
@@ -4081,6 +4126,8 @@ if (csvUploadBtn && csvFileInput) {
 			// Feed into the exact same pipeline used by pointerup.
 			// isCSV: true instructs fitParametricPolynomial to use the tighter
 			// RMSE threshold and higher degree cap appropriate for exact data.
+			// Snapshot before adding so undo can remove the imported stroke.
+			pushHistory();
 			const csvStroke = { color: activeColor, width: brushWidth, points: points, isCSV: true };
 			normalizeStroke(csvStroke);          // Step 2.1: filter non-finite points
 			buildCSVSamples(csvStroke);          // Step 2.3: exact CSV points — NOT resampled
@@ -4168,13 +4215,22 @@ const selColorCustomBtn = document.getElementById('sel-color-custom-btn');
 const selColorPickerEl = document.getElementById('sel-color-picker');
 
 if (selBrushSize) {
+	let _selWidthPending = false;
 	selBrushSize.addEventListener('input', () => {
 		const w = Number(selBrushSize.value);
 		if (selBrushValue) selBrushValue.textContent = `${w}px`;
+		// Push history once at the start of a width-adjustment gesture
+		if (!_selWidthPending) {
+			pushHistory();
+			_selWidthPending = true;
+		}
 		for (const idx of selectedIndices) {
 			if (strokes[idx]) strokes[idx].width = w;
 		}
 		redraw();
+	});
+	selBrushSize.addEventListener('change', () => {
+		_selWidthPending = false;
 	});
 }
 
