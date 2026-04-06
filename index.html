@@ -75,6 +75,31 @@
           </button>
         </div>
 
+        <!-- Image contextual panel (shown when an overlay image is selected in cursor mode) -->
+        <div id="image-panel" class="hidden">
+          <div class="sel-section">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round" style="opacity:0.55;flex-shrink:0">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <polyline points="21 15 16 10 5 21" />
+            </svg>
+            <span class="sel-label">Opacity</span>
+            <input type="range" id="img-opacity-slider" min="0" max="100" value="100" />
+            <span id="img-opacity-value">100%</span>
+          </div>
+          <div class="sel-divider"></div>
+          <button id="img-delete-btn" class="sel-delete-btn">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+            </svg>
+            Delete
+          </button>
+        </div>
+
         <div id="plot-bar">
           <span id="plot-bar-prefix">f =</span>
           <input id="plot-input" type="text" placeholder="y = x^2   or   x = y^2 - 1" spellcheck="false"
@@ -286,6 +311,18 @@
             <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
           </svg>
         </button>
+
+        <div class="toolbar-sep-horizontal"></div>
+
+        <button id="img-upload-btn" class="tool-btn tool-btn--mode" title="Upload image for tracing" aria-label="Upload image">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+            <circle cx="8.5" cy="8.5" r="1.5" />
+            <polyline points="21 15 16 10 5 21" />
+          </svg>
+        </button>
+        <input type="file" id="img-file-input" accept="image/*" style="display: none;" />
 
         <div class="toolbar-sep-horizontal"></div>
 

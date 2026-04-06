@@ -1125,6 +1125,13 @@ body {
   color: #148c8c;
 }
 
+/* Image upload — golden yellow tint */
+#img-upload-btn:hover {
+  background: rgba(234, 179, 8, 0.15);
+  outline-color: rgba(234, 179, 8, 0.3);
+  color: #eab308;
+}
+
 /* Status bar zoom buttons */
 .status-icon-btn:hover {
   background: rgba(255, 255, 255, 0.2);
@@ -1613,6 +1620,76 @@ body {
   border-color: rgba(192, 57, 43, 0.3);
   color: var(--danger);
 }
+
+/* ===================================================
+   Image Panel (overlay image controls)
+   =================================================== */
+#image-panel {
+  position: absolute;
+  bottom: 112px; /* sits above #selection-panel */
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(240, 246, 252, 0.62);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.52);
+  border-radius: var(--radius-xl);
+  padding: 8px 14px;
+  box-shadow:
+    0 4px 20px rgba(60, 80, 100, 0.14),
+    0 1px 4px rgba(60, 80, 100, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.60);
+  z-index: 20;
+  animation: selPanelEnter 0.2s ease forwards;
+  white-space: nowrap;
+}
+
+#image-panel.hidden {
+  display: none;
+}
+
+/* Reuse sel-brush-size styles for opacity slider */
+#img-opacity-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 88px;
+  height: 4px;
+  background: var(--surface-container-low);
+  border-radius: 2px;
+  outline: none;
+  cursor: pointer;
+  border: 1px solid var(--ghost-border);
+}
+
+#img-opacity-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #eab308;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(234, 179, 8, 0.35);
+}
+
+#img-opacity-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #eab308;
+  border: 2px solid #fff;
+}
+
+#img-opacity-value {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 34px;
+}
+
+/* Image selection handles on canvas (drawn via JS, no extra CSS needed) */
 
 /* ===================================================
    Snap toggle

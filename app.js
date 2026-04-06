@@ -71,6 +71,27 @@ let selectionDragState = null;
 // Tracks which key point (if any) the pointer is hovering over
 let hoveredKeyPoint = null; // { worldX, worldY, label, color } | null
 
+// ─── Image Overlay State ─────────────────────────────────────────────────────
+
+/**
+ * @type {{
+ *   id: string,
+ *   img: HTMLImageElement,
+ *   src: string,       // data-URL for serialisation
+ *   worldX: number,    // left edge in world space
+ *   worldY: number,    // top edge in world space
+ *   worldW: number,    // width in world units
+ *   worldH: number,    // height in world units
+ *   opacity: number,   // 0–1
+ * }[]
+ * }
+ */
+let overlayImages = [];
+let selectedImageIndex = null; // index into overlayImages[], or null
+let imageDragState = null;     // { type:'move'|'handle', origImg, handleIdx, startWX, startWY } | null
+let _imgIdCounter = 0;
+function _newImgId() { return `img_${++_imgIdCounter}`; }
+
 // ─── DOM References ──────────────────────────────────────────────────────────
 
 const canvas = document.getElementById('drawing-canvas');
@@ -119,9 +140,12 @@ const importCanvasInput = document.getElementById('import-canvas-input');
 
 // ─── History ─────────────────────────────────────────────────────────────────
 
-/** Save current strokes to undo stack. Call BEFORE making any change. */
+/** Save current strokes AND images to undo stack. Call BEFORE making any change. */
 function pushHistory() {
-	undoStack.push(JSON.parse(JSON.stringify(strokes)));
+	undoStack.push({
+		strokes: JSON.parse(JSON.stringify(strokes)),
+		images: overlayImages.map(serializeImage),
+	});
 	if (undoStack.length > MAX_HISTORY) undoStack.shift();
 	redoStack = [];
 	updateHistoryButtons();
@@ -129,9 +153,7 @@ function pushHistory() {
 
 /**
  * Push an already-serialized snapshot directly onto the undo stack.
- * Used by move/resize drag operations where origStrokes was captured
- * at drag-start (pre-modification) and must become the undo state.
- * @param {object[]} snapshot — deep copy of strokes[] before the change
+ * @param {{ strokes: object[], images: object[] }} snapshot
  */
 function pushHistorySnapshot(snapshot) {
 	undoStack.push(snapshot);
@@ -140,9 +162,28 @@ function pushHistorySnapshot(snapshot) {
 	updateHistoryButtons();
 }
 
-/** Restore a snapshot into strokes[] and re-run display pipeline. */
+/** Serialise one overlayImage (omitting the live HTMLImageElement). */
+function serializeImage(oi) {
+	return { id: oi.id, src: oi.src, worldX: oi.worldX, worldY: oi.worldY, worldW: oi.worldW, worldH: oi.worldH, opacity: oi.opacity };
+}
+
+/** Rehydrate a serialised image record back to a live overlayImage entry. Returns a Promise. */
+function rehydrateImage(ser) {
+	return new Promise(resolve => {
+		const img = new Image();
+		img.onload = () => resolve({ ...ser, img });
+		img.onerror = () => resolve(null);
+		img.src = ser.src;
+	});
+}
+
+/** Restore a snapshot into strokes[] + overlayImages[] and re-run display pipeline. */
 function restoreSnapshot(snapshot) {
-	strokes = snapshot.map(s => {
+	// Support both old-format (bare array) and new-format ({ strokes, images })
+	const strokeSnap = Array.isArray(snapshot) ? snapshot : (snapshot.strokes || []);
+	const imageSnap  = Array.isArray(snapshot) ? [] : (snapshot.images || []);
+
+	strokes = strokeSnap.map(s => {
 		normalizeStroke(s);
 		if (s.isCSV) {
 			buildCSVSamples(s);
@@ -156,13 +197,51 @@ function restoreSnapshot(snapshot) {
 		generateEquationStrings(s);
 		return s;
 	});
-	// Clear selection since stroke indices may have changed
+
+	// Clear all transient selection/drag state
 	selectedIndices.clear();
 	selectionDragState = null;
+	selectedImageIndex = null;
+	imageDragState = null;
+
+	// Reuse already-loaded HTMLImageElement objects where src matches the current
+	// overlayImages cache, avoiding a network/decode round-trip on every undo/redo.
+	// Only create new Image() objects for srcs genuinely not in memory.
+	const srcToImg = new Map(overlayImages.map(oi => [oi.src, oi.img]));
+	const resolved = imageSnap.map(ser => {
+		const cached = srcToImg.get(ser.src);
+		if (cached && cached.complete && cached.naturalWidth > 0) {
+			return { ...ser, img: cached };
+		}
+		return null; // needs async load
+	});
+
+	if (resolved.every(r => r !== null)) {
+		// Fast path — all images already decoded, no async needed
+		overlayImages = resolved;
+		_finishRestore();
+	} else {
+		// Slow path — at least one image needs loading
+		// Show with empty images immediately so strokes display right away,
+		// then fill images in once loaded.
+		overlayImages = [];
+		_finishRestore();
+		Promise.all(imageSnap.map((ser, i) =>
+			resolved[i] ? Promise.resolve(resolved[i]) : rehydrateImage(ser)
+		)).then(loaded => {
+			overlayImages = loaded.filter(Boolean);
+			renderImagePanel();
+			redraw();
+		});
+	}
+}
+
+function _finishRestore() {
 	updateStrokeCount();
 	updateHint();
 	renderEquationPanel();
 	renderSelectionPanel();
+	renderImagePanel();
 	redraw();
 }
 
@@ -171,6 +250,102 @@ function updateHistoryButtons() {
 	redoBtn.disabled = redoStack.length === 0;
 	undoBtn.style.opacity = undoStack.length === 0 ? '0.35' : '';
 	redoBtn.style.opacity = redoStack.length === 0 ? '0.35' : '';
+}
+
+// ─── Image Overlay Helpers ───────────────────────────────────────────────────
+
+/**
+ * Return handle positions (screen px) for an overlayImage's bounding box.
+ * 8 handles: corners TL,TR,BR,BL + edge midpoints T,R,B,L.
+ */
+function getImageHandlePositions(oi) {
+	const sx = oi.worldX * scale + xOffset;
+	const sy = oi.worldY * scale + yOffset;
+	const sw = oi.worldW * scale;
+	const sh = oi.worldH * scale;
+	return [
+		{ x: sx, y: sy }, // 0 TL
+		{ x: sx + sw / 2, y: sy }, // 1 T
+		{ x: sx + sw, y: sy }, // 2 TR
+		{ x: sx + sw, y: sy + sh / 2 }, // 3 R
+		{ x: sx + sw, y: sy + sh }, // 4 BR
+		{ x: sx + sw / 2, y: sy + sh }, // 5 B
+		{ x: sx, y: sy + sh }, // 6 BL
+		{ x: sx, y: sy + sh / 2 }, // 7 L
+	];
+}
+
+/** Return index of the image handle hit at screen (px, py), or -1. */
+function findImageHandle(oi, px, py) {
+	const handles = getImageHandlePositions(oi);
+	const HIT = 10;
+	for (let i = 0; i < handles.length; i++) {
+		if (Math.hypot(handles[i].x - px, handles[i].y - py) < HIT) return i;
+	}
+	return -1;
+}
+
+/** Return true if screen point (px,py) is inside the image bounding box. */
+function pointInImage(oi, px, py) {
+	const sx = oi.worldX * scale + xOffset;
+	const sy = oi.worldY * scale + yOffset;
+	const sw = oi.worldW * scale;
+	const sh = oi.worldH * scale;
+	return px >= sx && px <= sx + sw && py >= sy && py <= sy + sh;
+}
+
+/** Render images behind strokes. */
+function renderOverlayImages() {
+	for (let i = 0; i < overlayImages.length; i++) {
+		const oi = overlayImages[i];
+		if (!oi.img) continue;
+		const sx = oi.worldX * scale + xOffset;
+		const sy = oi.worldY * scale + yOffset;
+		const sw = oi.worldW * scale;
+		const sh = oi.worldH * scale;
+		ctx.save();
+		ctx.globalAlpha = oi.opacity;
+		ctx.drawImage(oi.img, sx, sy, sw, sh);
+		ctx.restore();
+
+		// Selection outline + handles (cursor mode only)
+		if (mode === 'cursor' && i === selectedImageIndex) {
+			ctx.save();
+			ctx.strokeStyle = 'rgba(234, 179, 8, 0.85)';
+			ctx.lineWidth = 1.5;
+			ctx.setLineDash([5, 3]);
+			ctx.strokeRect(sx, sy, sw, sh);
+			ctx.setLineDash([]);
+			// Draw handles
+			const handles = getImageHandlePositions(oi);
+			for (const h of handles) {
+				ctx.beginPath();
+				ctx.arc(h.x, h.y, 5, 0, Math.PI * 2);
+				ctx.fillStyle = '#fff';
+				ctx.fill();
+				ctx.strokeStyle = 'rgba(234, 179, 8, 0.9)';
+				ctx.lineWidth = 1.5;
+				ctx.stroke();
+			}
+			ctx.restore();
+		}
+	}
+}
+
+/** Show/hide the image panel and sync slider to the selected image. */
+function renderImagePanel() {
+	const panel = document.getElementById('image-panel');
+	if (!panel) return;
+	if (mode !== 'cursor' || selectedImageIndex === null || !overlayImages[selectedImageIndex]) {
+		panel.classList.add('hidden');
+		return;
+	}
+	panel.classList.remove('hidden');
+	const oi = overlayImages[selectedImageIndex];
+	const slider = document.getElementById('img-opacity-slider');
+	const label = document.getElementById('img-opacity-value');
+	if (slider) slider.value = Math.round(oi.opacity * 100);
+	if (label) label.textContent = `${Math.round(oi.opacity * 100)}%`;
 }
 
 // ─── Canvas Sizing ───────────────────────────────────────────────────────────
@@ -643,6 +818,9 @@ function redraw() {
 	ctx.globalAlpha = 1.0;
 	drawGrid();
 	drawAxes();
+
+	// Now draw images (behind strokes) then strokes, applying dim only to non-focused strokes
+	renderOverlayImages();
 
 	// Now draw strokes, applying dim only to non-focused strokes
 	const focusIdx = hoveredStrokeIndex; // hover only — selection handled separately
@@ -3292,12 +3470,21 @@ function setMode(newMode) {
 	}
 
 	// Clear selection when leaving cursor mode
-	if (mode !== 'cursor' && selectedIndices.size > 0) {
-		selectedIndices.clear();
-		selectionDragState = null;
-		renderEquationPanel();
-		renderSelectionPanel();
+	if (mode !== 'cursor') {
+		if (selectedIndices.size > 0) {
+			selectedIndices.clear();
+			selectionDragState = null;
+			renderEquationPanel();
+			renderSelectionPanel();
+		}
+		// Also deselect any selected image
+		if (selectedImageIndex !== null) {
+			selectedImageIndex = null;
+			imageDragState = null;
+		}
 	}
+	// Always re-evaluate the image panel — it hides itself when not in cursor mode
+	renderImagePanel();
 
 	// Update hint
 	const hints = {
@@ -3307,6 +3494,10 @@ function setMode(newMode) {
 	};
 	canvasHint.textContent = hints[mode];
 	if (strokes.length > 0) canvasHint.classList.add('hidden');
+
+	// Repaint immediately so handles/selections disappear without waiting for
+	// the next pointer event.
+	redraw();
 }
 
 // ─── Pointer Events ───────────────────────────────────────────────────────────
@@ -3381,10 +3572,12 @@ canvas.addEventListener('pointerdown', (e) => {
 			eraseAt(sp.x, sp.y);
 		}
 	} else if (mode === 'cursor') {
-		// ── Priority: handle > stroke > empty canvas (pan) ──
+		// ── Priority: stroke handle > stroke body > image handle > image body > pan ──
+		// Strokes are always easier to select; images capture clicks only on regions
+		// not covered by a stroke.
 		if (activePointers.size > 1) return; // let pinch-zoom handle multi-touch
 
-		// Handle hit-test (only when selection active)
+		// ── 1. Stroke resize handle (only when strokes are selected) ──
 		const hi = findHitHandle(sp.x, sp.y);
 		if (hi !== -1) {
 			// Start handle drag (scale/resize)
@@ -3415,7 +3608,7 @@ canvas.addEventListener('pointerdown', (e) => {
 			return;
 		}
 
-		// Stroke hit-test
+		// ── 2. Stroke body ──
 		const hitIdx = findStrokeAtScreenPoint(sp.x, sp.y);
 		if (hitIdx !== -1) {
 			if (e.shiftKey) {
@@ -3424,6 +3617,7 @@ canvas.addEventListener('pointerdown', (e) => {
 			} else {
 				selectedIndices = new Set([hitIdx]);
 			}
+			selectedImageIndex = null; // deselect any image
 			// Start potential move drag
 			const wp2 = screenToWorld(sp.x, sp.y);
 			selectionDragState = {
@@ -3434,15 +3628,59 @@ canvas.addEventListener('pointerdown', (e) => {
 			};
 			renderEquationPanel();
 			renderSelectionPanel();
+			renderImagePanel();
 			redraw();
 			return;
 		}
 
-		// Empty canvas: clear selection, start pan
-		if (!e.shiftKey && selectedIndices.size > 0) {
+		// ── 3. Image resize handle (only when an image is selected) ──
+		if (selectedImageIndex !== null && overlayImages[selectedImageIndex]) {
+			const oi = overlayImages[selectedImageIndex];
+			const imgHi = findImageHandle(oi, sp.x, sp.y);
+			if (imgHi !== -1) {
+				imageDragState = {
+					type: 'handle',
+					handleIdx: imgHi,
+					origImg: serializeImage(oi),
+					preSnapshot: { strokes: JSON.parse(JSON.stringify(strokes)), images: overlayImages.map(serializeImage) },
+					hasMoved: false,
+				};
+				return;
+			}
+		}
+
+		// ── 4. Image body ──
+		let hitImgIdx = -1;
+		for (let i = overlayImages.length - 1; i >= 0; i--) {
+			if (pointInImage(overlayImages[i], sp.x, sp.y)) { hitImgIdx = i; break; }
+		}
+		if (hitImgIdx !== -1) {
+			selectedImageIndex = hitImgIdx;
 			selectedIndices.clear();
+			const oi = overlayImages[hitImgIdx];
+			const wp2 = screenToWorld(sp.x, sp.y);
+			imageDragState = {
+				type: 'move',
+				origImg: serializeImage(oi),
+				startWX: wp2.x, startWY: wp2.y,
+				preSnapshot: { strokes: JSON.parse(JSON.stringify(strokes)), images: overlayImages.map(serializeImage) },
+				hasMoved: false,
+			};
 			renderEquationPanel();
 			renderSelectionPanel();
+			renderImagePanel();
+			redraw();
+			return;
+		}
+
+		// Empty canvas: clear selection AND image selection, start pan
+		if (!e.shiftKey && (selectedIndices.size > 0 || selectedImageIndex !== null)) {
+			selectedIndices.clear();
+			selectedImageIndex = null;
+			imageDragState = null;
+			renderEquationPanel();
+			renderSelectionPanel();
+			renderImagePanel();
 			redraw();
 		}
 		if (activePointers.size === 1) {
@@ -3575,6 +3813,64 @@ canvas.addEventListener('pointermove', (e) => {
 		e.preventDefault();
 		eraseAt(sp.x, sp.y);
 	} else if (mode === 'cursor') {
+		// Image drag handling
+		if (imageDragState) {
+			e.preventDefault();
+			const oi = overlayImages[selectedImageIndex];
+			if (!oi) { imageDragState = null; }
+			else if (imageDragState.type === 'move') {
+				const dx = wp.x - imageDragState.startWX;
+				const dy = wp.y - imageDragState.startWY;
+				if (!imageDragState.hasMoved && (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05)) {
+					imageDragState.hasMoved = true;
+				}
+				if (imageDragState.hasMoved) {
+					const orig = imageDragState.origImg;
+					oi.worldX = orig.worldX + dx;
+					oi.worldY = orig.worldY + dy;
+					redraw();
+				}
+			} else if (imageDragState.type === 'handle') {
+				// Resize: each handle anchors the opposite corner/edge
+				const orig = imageDragState.origImg;
+				const hi = imageDragState.handleIdx;
+				// Anchor is the handle diagonally (or directly) opposite
+				const oppositeMap = [4, 5, 6, 7, 0, 1, 2, 3];
+				const anchorHandleIdx = oppositeMap[hi];
+				const origHandles = [
+					{ x: orig.worldX, y: orig.worldY }, // TL
+					{ x: orig.worldX + orig.worldW / 2, y: orig.worldY }, // T
+					{ x: orig.worldX + orig.worldW, y: orig.worldY }, // TR
+					{ x: orig.worldX + orig.worldW, y: orig.worldY + orig.worldH / 2 }, // R
+					{ x: orig.worldX + orig.worldW, y: orig.worldY + orig.worldH }, // BR
+					{ x: orig.worldX + orig.worldW / 2, y: orig.worldY + orig.worldH }, // B
+					{ x: orig.worldX, y: orig.worldY + orig.worldH }, // BL
+					{ x: orig.worldX, y: orig.worldY + orig.worldH / 2 }, // L
+				];
+				const anchor = origHandles[anchorHandleIdx];
+				// Determine which axes this handle controls
+				const movesX = (hi !== 1 && hi !== 5); // not top/bottom mid
+				const movesY = (hi !== 3 && hi !== 7); // not left/right mid
+				let newX = orig.worldX, newY = orig.worldY;
+				let newW = orig.worldW, newH = orig.worldH;
+				if (movesX) {
+					const rawW = Math.abs(wp.x - anchor.x);
+					newW = Math.max(0.5, rawW);
+					newX = Math.min(wp.x, anchor.x);
+				}
+				if (movesY) {
+					const rawH = Math.abs(wp.y - anchor.y);
+					newH = Math.max(0.5, rawH);
+					newY = Math.min(wp.y, anchor.y);
+				}
+				oi.worldX = newX; oi.worldY = newY;
+				oi.worldW = newW; oi.worldH = newH;
+				imageDragState.hasMoved = true;
+				redraw();
+			}
+			return;
+		}
+
 		if (selectionDragState) {
 			e.preventDefault();
 			const { type } = selectionDragState;
@@ -3646,7 +3942,14 @@ canvas.addEventListener('pointermove', (e) => {
 				redraw();
 			}
 		} else {
-			// Live cursor feedback: handle > stroke > default
+			// Live cursor feedback: image handle > stroke handle > stroke > default
+			if (selectedImageIndex !== null && overlayImages[selectedImageIndex]) {
+				const hi = findImageHandle(overlayImages[selectedImageIndex], sp.x, sp.y);
+				if (hi !== -1) { canvas.style.cursor = 'nwse-resize'; return; }
+			}
+			for (let i = overlayImages.length - 1; i >= 0; i--) {
+				if (pointInImage(overlayImages[i], sp.x, sp.y)) { canvas.style.cursor = 'move'; return; }
+			}
 			const hh = findHitHandle(sp.x, sp.y);
 			if (hh !== -1) {
 				canvas.style.cursor = getHandleCursor(hh);
@@ -3749,6 +4052,16 @@ canvas.addEventListener('pointerup', (e) => {
 		renderEquationPanel();                      // Step 3.2: update left pane
 		redraw();
 	} else if (mode === 'cursor') {
+		// Commit image drag
+		if (imageDragState) {
+			if (imageDragState.hasMoved) {
+				pushHistorySnapshot(imageDragState.preSnapshot);
+			}
+			imageDragState = null;
+			canvas.style.cursor = '';
+			redraw();
+		}
+
 		if (selectionDragState) {
 			const { type, hasMoved } = selectionDragState;
 			if ((type === 'move' || type === 'handle') && hasMoved) {
@@ -3772,7 +4085,8 @@ canvas.addEventListener('pointerup', (e) => {
 					}
 					return s;
 				});
-				pushHistorySnapshot(preSnapshot);
+				// Wrap with current image state so stroke-drag undo never loses images
+				pushHistorySnapshot({ strokes: preSnapshot, images: overlayImages.map(serializeImage) });
 				// Re-run full math pipeline on each transformed stroke
 				for (const [idx] of origStrokes) {
 					const s = strokes[idx];
@@ -3801,7 +4115,6 @@ canvas.addEventListener('pointerup', (e) => {
 			redraw();
 		}
 	}
-
 	// End any active partial-erase session so future pointerdowns get a fresh snapshot
 	if (isPartialErasing) isPartialErasing = false;
 });
@@ -3817,6 +4130,7 @@ canvas.addEventListener('pointercancel', (e) => {
 	canvas.classList.remove('panning');
 	isPartialErasing = false;
 	selectionDragState = null;
+	imageDragState = null;
 	canvas.style.cursor = '';
 	redraw();
 });
@@ -3964,13 +4278,14 @@ document.getElementById('import-canvas-input').addEventListener('change', (e) =>
 
 undoBtn.addEventListener('click', () => {
 	if (undoStack.length === 0) return;
-	// Snapshot current strokes as the redo state BEFORE restoring
-	const currentSnapshot = JSON.parse(JSON.stringify(strokes));
+	// Snapshot current state as the redo entry BEFORE restoring
+	const currentSnapshot = { strokes: JSON.parse(JSON.stringify(strokes)), images: overlayImages.map(serializeImage) };
 	redoStack.push(currentSnapshot);
 	if (redoStack.length > MAX_HISTORY) redoStack.shift();
 	const snapshot = undoStack.pop();
-	// If editingStrokeIndex no longer valid in the restored state, close plot bar
-	if (editingStrokeIndex !== null && editingStrokeIndex >= snapshot.length) {
+	// Support old bare-array snapshots for editingStrokeIndex length check
+	const snapStrokes = Array.isArray(snapshot) ? snapshot : snapshot.strokes;
+	if (editingStrokeIndex !== null && editingStrokeIndex >= snapStrokes.length) {
 		closePlotBar();
 	}
 	restoreSnapshot(snapshot);
@@ -3979,12 +4294,13 @@ undoBtn.addEventListener('click', () => {
 
 redoBtn.addEventListener('click', () => {
 	if (redoStack.length === 0) return;
-	// Snapshot current strokes as the undo state BEFORE restoring
-	undoStack.push(JSON.parse(JSON.stringify(strokes)));
+	// Snapshot current state as the undo entry BEFORE restoring
+	undoStack.push({ strokes: JSON.parse(JSON.stringify(strokes)), images: overlayImages.map(serializeImage) });
 	if (undoStack.length > MAX_HISTORY) undoStack.shift();
 	const snapshot = redoStack.pop();
-	// If editingStrokeIndex no longer valid in the restored state, close plot bar
-	if (editingStrokeIndex !== null && editingStrokeIndex >= snapshot.length) {
+	// Support old bare-array snapshots for editingStrokeIndex length check
+	const snapStrokes = Array.isArray(snapshot) ? snapshot : snapshot.strokes;
+	if (editingStrokeIndex !== null && editingStrokeIndex >= snapStrokes.length) {
 		closePlotBar();
 	}
 	restoreSnapshot(snapshot);
@@ -3992,7 +4308,7 @@ redoBtn.addEventListener('click', () => {
 });
 
 clearBtn.addEventListener('click', () => {
-	if (strokes.length === 0 && !currentStroke) return;
+	if (strokes.length === 0 && !currentStroke && overlayImages.length === 0) return;
 	closePlotBar();
 	pushHistory();
 	strokes = [];
@@ -4000,10 +4316,14 @@ clearBtn.addEventListener('click', () => {
 	isDrawing = false;
 	selectedIndices.clear();
 	selectionDragState = null;
+	overlayImages = [];
+	selectedImageIndex = null;
+	imageDragState = null;
 	updateStrokeCount();
 	updateHint();
 	renderEquationPanel();
 	renderSelectionPanel();
+	renderImagePanel();
 	redraw();
 });
 
@@ -4179,7 +4499,84 @@ if (csvUploadBtn && csvFileInput) {
 		reader.readAsText(file);
 	});
 }
+// ─── Image Upload ─────────────────────────────────────────────────────────────
 
+(function () {
+	const imgUploadBtn = document.getElementById('img-upload-btn');
+	const imgFileInput = document.getElementById('img-file-input');
+	if (!imgUploadBtn || !imgFileInput) return;
+
+	imgUploadBtn.addEventListener('click', () => imgFileInput.click());
+
+	imgFileInput.addEventListener('change', (e) => {
+		const file = e.target.files[0];
+		if (!file) return;
+		const reader = new FileReader();
+		reader.onload = (evt) => {
+			const src = evt.target.result;
+			const img = new Image();
+			img.onload = () => {
+				pushHistory();
+				// Place image centred on viewport, 20 world units wide
+				const wW = 20;
+				const wH = wW * (img.naturalHeight / img.naturalWidth);
+				const wX = screenToWorld(cssW() / 2, cssH() / 2).x - wW / 2;
+				const wY = screenToWorld(cssW() / 2, cssH() / 2).y - wH / 2;
+				overlayImages.push({
+					id: _newImgId(),
+					img,
+					src,
+					worldX: wX, worldY: wY,
+					worldW: wW, worldH: wH,
+					opacity: 1.0,
+				});
+				// Auto-select the newly added image, switch to cursor mode, dismiss hint
+				selectedImageIndex = overlayImages.length - 1;
+				setMode('cursor');
+				markInteracted(); // permanently hides the canvas hint
+				renderImagePanel();
+				redraw();
+			};
+			img.src = src;
+		};
+		reader.readAsDataURL(file);
+		e.target.value = ''; // reset so same file can be re-uploaded
+	});
+})();
+
+// ─── Image Panel Controls ─────────────────────────────────────────────────────
+
+(function () {
+	const slider = document.getElementById('img-opacity-slider');
+	const label = document.getElementById('img-opacity-value');
+	const delBtn = document.getElementById('img-delete-btn');
+
+	let _opacityPending = false;
+
+	if (slider) {
+		slider.addEventListener('input', () => {
+			const oi = overlayImages[selectedImageIndex];
+			if (!oi) return;
+			if (!_opacityPending) { pushHistory(); _opacityPending = true; }
+			oi.opacity = Number(slider.value) / 100;
+			if (label) label.textContent = `${slider.value}%`;
+			redraw();
+		});
+		slider.addEventListener('change', () => { _opacityPending = false; });
+	}
+
+	if (delBtn) {
+		delBtn.addEventListener('click', () => {
+			if (selectedImageIndex === null || !overlayImages[selectedImageIndex]) return;
+			pushHistory();
+			overlayImages.splice(selectedImageIndex, 1);
+			selectedImageIndex = null;
+			imageDragState = null;
+			renderImagePanel();
+			redraw();
+		});
+	}
+})();
 
 // ─── Keyboard Shortcuts ───────────────────────────────────────────────────────
 
@@ -4220,7 +4617,16 @@ document.addEventListener('keydown', (e) => {
 			case '_': applyZoom(1 / ZOOM_STEP, cssW() / 2, cssH() / 2); break;
 			case '0': zoomResetBtn.click(); break;
 			case 'backspace':
-				if (selectedIndices.size > 0) {
+				// Delete selected image first; fall through to stroke delete if none selected
+				if (selectedImageIndex !== null && overlayImages[selectedImageIndex]) {
+					e.preventDefault();
+					pushHistory();
+					overlayImages.splice(selectedImageIndex, 1);
+					selectedImageIndex = null;
+					imageDragState = null;
+					renderImagePanel();
+					redraw();
+				} else if (selectedIndices.size > 0) {
 					e.preventDefault();
 					selDeleteBtn.click();
 				}
@@ -4371,7 +4777,7 @@ function getStrokes() {
 }
 
 function exportCanvas() {
-	if (strokes.length === 0) return;
+	if (strokes.length === 0 && overlayImages.length === 0) return;
 	const payload = strokes.map(s => {
 		const entry = {
 			color: s.color,
@@ -4383,7 +4789,7 @@ function exportCanvas() {
 		if (s.plottedRaw) entry.plottedRaw = s.plottedRaw;
 		return entry;
 	});
-	const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+	const blob = new Blob([JSON.stringify({ strokes: payload, images: overlayImages.map(serializeImage) }, null, 2)], { type: 'application/json' });
 	const a = document.createElement('a');
 	a.href = URL.createObjectURL(blob);
 	a.download = 'canvas.json';
@@ -4401,7 +4807,14 @@ function importCanvas(file) {
 			console.warn('[Draw2Function] importCanvas: invalid JSON.');
 			return;
 		}
-		if (!Array.isArray(payload) || payload.length === 0) {
+
+		// Support both formats:
+		//   old: bare array of strokes
+		//   new: { strokes: [...], images: [...] }
+		const strokePayload = Array.isArray(payload) ? payload : (payload.strokes || []);
+		const imagePayload = Array.isArray(payload) ? [] : (payload.images || []);
+
+		if (strokePayload.length === 0 && imagePayload.length === 0) {
 			console.warn('[Draw2Function] importCanvas: empty or non-array payload.');
 			return;
 		}
@@ -4409,7 +4822,7 @@ function importCanvas(file) {
 		// Snapshot current state before merging so one undo reverts the import.
 		pushHistory();
 
-		for (const entry of payload) {
+		for (const entry of strokePayload) {
 			if (!Array.isArray(entry.points) || entry.points.length === 0) continue;
 			const s = {
 				color: entry.color || '#515f74',
@@ -4456,6 +4869,14 @@ function importCanvas(file) {
 			generateEquationStrings(s);
 			strokes.push(s);
 		}
+
+		// Rehydrate images
+		Promise.all(imagePayload.map(rehydrateImage)).then(loaded => {
+			const valid = loaded.filter(Boolean);
+			overlayImages.push(...valid);
+			renderImagePanel();
+			redraw();
+		});
 
 		updateStrokeCount();
 		updateHint();
