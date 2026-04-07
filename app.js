@@ -3845,6 +3845,10 @@ canvas.addEventListener('pointerdown', (e) => {
 			clearTimeout(_selPanelRevealTimer);
 			_selPanelRevealTimer = setTimeout(() => {
 				if (!_isDoubleClickPending) {
+					// Close the plot bar if it was editing a different stroke
+					if (!plotBar.classList.contains('hidden') && editingStrokeIndex !== hitIdx) {
+						closePlotBar();
+					}
 					renderSelectionPanel();
 				}
 			}, 220);
@@ -4099,6 +4103,11 @@ canvas.addEventListener('pointermove', (e) => {
 				const dy = wp.y - selectionDragState.startWorldY;
 				if (!selectionDragState.hasMoved && (Math.abs(dx) > 0.05 || Math.abs(dy) > 0.05)) {
 					selectionDragState.hasMoved = true;
+					// Hide UI panels during move
+					clearTimeout(_selPanelRevealTimer);
+					if (!plotBar.classList.contains('hidden')) closePlotBar();
+					const selPanel = document.getElementById('selection-panel');
+					if (selPanel) selPanel.classList.add('hidden');
 				}
 				if (selectionDragState.hasMoved) {
 					for (const [idx, orig] of selectionDragState.origStrokes) {
@@ -4122,6 +4131,14 @@ canvas.addEventListener('pointermove', (e) => {
 				const { anchorWorld, refWorld } = selectionDragState;
 				const dxRef = refWorld.x - anchorWorld.x;
 				const dyRef = refWorld.y - anchorWorld.y;
+
+				if (!selectionDragState.hasMoved) {
+					// Hide UI panels during resize
+					clearTimeout(_selPanelRevealTimer);
+					if (!plotBar.classList.contains('hidden')) closePlotBar();
+					const selPanel = document.getElementById('selection-panel');
+					if (selPanel) selPanel.classList.add('hidden');
+				}
 				let scaleX = 1, scaleY = 1;
 				if (Math.abs(dxRef) > 1e-6) {
 					scaleX = Math.max(0.01, (wp.x - anchorWorld.x) / dxRef);
@@ -5512,8 +5529,17 @@ function addEquation(equationText, color) {
 document.addEventListener('click', (e) => {
 	const isPlotBar = e.target.closest('#plot-bar');
 	const isEqCard = e.target.closest('.eq-card');
+	const isCanvas = e.target.closest('#drawing-canvas');
 
-	if (!isPlotBar && !isEqCard && !e.target.closest('#add-fn-btn') && !plotBar.classList.contains('hidden')) {
+	// If the user clicked a stroke on the canvas in cursor mode, the pointerdown
+	// handler already scheduled renderSelectionPanel() via _selPanelRevealTimer.
+	// Don't stomp that timer here — let it run so the selection panel opens.
+	const isCanvasStrokeHit = isCanvas && mode === 'cursor' && (() => {
+		const sp = getScreenPoint(e);
+		return findStrokeAtScreenPoint(sp.x, sp.y) !== -1;
+	})();
+
+	if (!isPlotBar && !isEqCard && !e.target.closest('#add-fn-btn') && !plotBar.classList.contains('hidden') && !isCanvasStrokeHit) {
 		clearTimeout(_selPanelRevealTimer);
 		_selPanelRevealTimer = setTimeout(() => {
 			if (!_isDoubleClickPending) {
