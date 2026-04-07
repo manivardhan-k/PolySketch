@@ -379,6 +379,16 @@
           </svg>
         </button>
 
+        <div class="toolbar-sep-horizontal"></div>
+        <button id="settings-btn" class="tool-btn tool-btn--mode" title="Settings" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path
+              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+
       </div>
 
       <!-- Right Pane -->
@@ -456,6 +466,44 @@
       </div>
       <div class="status-right">
         <span id="coords-display"></span>
+      </div>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="hidden"
+      style="position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.35);">
+      <div
+        style="background:var(--surface);border:1px solid var(--ghost-border);border-radius:var(--radius-xl);padding:28px 32px;width:420px;max-width:90vw;box-shadow:var(--shadow-md);">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;">
+          <span
+            style="font-family:var(--font-head);font-size:16px;font-weight:700;color:var(--text-primary);">Settings</span>
+          <button id="settings-close"
+            style="background:none;border:none;cursor:pointer;color:var(--text-muted);display:flex;align-items:center;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+              stroke-linecap="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        <label
+          style="display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:6px;letter-spacing:0.04em;text-transform:uppercase;">Gemini
+          API Key</label>
+        <div style="display:flex;gap:8px;">
+          <input id="gemini-key-input" type="password" placeholder="Paste your Gemini API key…" autocomplete="off"
+            spellcheck="false"
+            style="flex:1;padding:8px 12px;border:1px solid var(--ghost-border-hover);border-radius:var(--radius-md);background:var(--surface-container-low);font-family:var(--font-mono);font-size:13px;color:var(--text-primary);outline:none;" />
+          <button id="gemini-key-save"
+            style="padding:8px 16px;background:linear-gradient(135deg,var(--accent-mid),var(--accent));border:none;border-radius:var(--radius-md);color:#fff;font-size:13px;font-weight:500;cursor:pointer;">Save</button>
+        </div>
+        <p style="font-size:11px;color:var(--text-muted);margin-top:10px;line-height:1.7;">
+          <strong style="color:var(--text-secondary);">Session only</strong> — your key is held in memory for this
+          browser tab and cleared automatically when you close it. It is never written to disk or sent anywhere except
+          directly to Google's Gemini API.<br><br>
+          Get a free key at <a href="https://aistudio.google.com/apikey" target="_blank"
+            style="color:var(--accent-light);">aistudio.google.com</a>.
+        </p>
       </div>
     </div>
 

@@ -142,6 +142,119 @@ const exportCanvasBtn = document.getElementById('export-canvas-btn');
 const importCanvasBtn = document.getElementById('import-canvas-btn');
 const importCanvasInput = document.getElementById('import-canvas-input');
 
+// ─── Toast Notifications ─────────────────────────────────────────────────────
+
+/**
+ * Show a glassmorphism toast notification.
+ * @param {string} message
+ * @param {'info'|'success'|'error'|'warning'} type
+ * @param {number} duration  ms before auto-dismiss
+ */
+function showToast(message, type = 'info', duration = 4000) {
+	let container = document.getElementById('toast-container');
+	if (!container) {
+		container = document.createElement('div');
+		container.id = 'toast-container';
+		container.style.cssText = [
+			'position:fixed',
+			'bottom:58px',
+			'left:50%',
+			'transform:translateX(-50%)',
+			'display:flex',
+			'flex-direction:column-reverse',
+			'align-items:center',
+			'gap:8px',
+			'z-index:9999',
+			'pointer-events:none',
+		].join(';');
+		document.body.appendChild(container);
+	}
+
+	const cfg = {
+		success: { border: 'rgba(4,99,7,0.45)', bg: 'rgba(4,99,7,0.10)', icon: '✓' },
+		error: { border: 'rgba(178,34,34,0.50)', bg: 'rgba(178,34,34,0.10)', icon: '✕' },
+		warning: { border: 'rgba(180,120,0,0.45)', bg: 'rgba(180,120,0,0.09)', icon: '⚠' },
+		info: { border: 'rgba(81,95,116,0.40)', bg: 'rgba(81,95,116,0.08)', icon: 'ℹ' },
+	};
+	const c = cfg[type] || cfg.info;
+
+	const toast = document.createElement('div');
+	toast.style.cssText = [
+		'display:flex',
+		'align-items:flex-start',
+		'gap:10px',
+		'padding:11px 16px 11px 13px',
+		`background:${c.bg}`,
+		'backdrop-filter:blur(20px) saturate(160%)',
+		'-webkit-backdrop-filter:blur(20px) saturate(160%)',
+		`border:1px solid ${c.border}`,
+		'border-radius:13px',
+		'box-shadow:0 4px 28px rgba(0,0,0,0.16),inset 0 1px 0 rgba(255,255,255,0.18)',
+		'font-family:var(--font-ui,Inter,sans-serif)',
+		'font-size:13px',
+		'font-weight:500',
+		'line-height:1.45',
+		'color:var(--text-primary,#1a2433)',
+		'pointer-events:auto',
+		'cursor:default',
+		'max-width:380px',
+		'min-width:200px',
+		'opacity:0',
+		'transform:translateY(10px) scale(0.97)',
+		'transition:opacity 0.2s ease,transform 0.2s ease',
+		'white-space:pre-wrap',
+		'word-break:break-word',
+	].join(';');
+
+	const iconEl = document.createElement('span');
+	iconEl.textContent = c.icon;
+	iconEl.style.cssText = 'font-size:13px;flex-shrink:0;margin-top:1px;opacity:0.8;';
+
+	const msgEl = document.createElement('span');
+	msgEl.style.flex = '1';
+	msgEl.textContent = message;
+
+	const closeEl = document.createElement('button');
+	closeEl.innerHTML = '&times;';
+	closeEl.style.cssText = [
+		'background:none',
+		'border:none',
+		'cursor:pointer',
+		'padding:0',
+		'margin-top:-1px',
+		'font-size:16px',
+		'line-height:1',
+		'opacity:0.4',
+		'color:inherit',
+		'flex-shrink:0',
+		'pointer-events:auto',
+		'transition:opacity 0.15s',
+	].join(';');
+	closeEl.addEventListener('mouseenter', () => { closeEl.style.opacity = '0.8'; });
+	closeEl.addEventListener('mouseleave', () => { closeEl.style.opacity = '0.4'; });
+	closeEl.addEventListener('click', dismiss);
+
+	toast.appendChild(iconEl);
+	toast.appendChild(msgEl);
+	toast.appendChild(closeEl);
+	container.appendChild(toast);
+
+	// Animate in
+	requestAnimationFrame(() => requestAnimationFrame(() => {
+		toast.style.opacity = '1';
+		toast.style.transform = 'translateY(0) scale(1)';
+	}));
+
+	const timer = setTimeout(dismiss, duration);
+
+	function dismiss() {
+		clearTimeout(timer);
+		toast.style.opacity = '0';
+		toast.style.transform = 'translateY(6px) scale(0.97)';
+		setTimeout(() => toast.remove(), 220);
+	}
+}
+
 // ─── History ─────────────────────────────────────────────────────────────────
 
 /** Save current strokes AND images to undo stack. Call BEFORE making any change. */
@@ -4669,6 +4782,7 @@ if (csvUploadBtn && csvFileInput) {
 		reader.readAsText(file);
 	});
 }
+
 // ─── Image Upload ─────────────────────────────────────────────────────────────
 
 (function () {
@@ -4729,78 +4843,272 @@ async function traceImageCurves() {
 	offCtx.drawImage(oi.img, 0, 0);
 	const base64 = offscreen.toDataURL('image/jpeg', 0.85).split(',')[1];
 
-	const TRACE_PROMPT = `This image shows a mathematical graph or plot. 
-Identify every clearly visible curve: lines, parabolas, cubics, circles, ellipses, sine waves, etc.
-For each curve return a JSON array item with:
-  - "equation": a string the user could type (e.g. "y = x^2 - 1", "x = y^2 + 2", "y = 2*x - 3")
-  - "type": short name e.g. "parabola", "line", "circle"
-Use standard math convention: positive y is up.
-Return ONLY a valid JSON array, no markdown, no explanation. Example:
-[{"type":"parabola","equation":"y = x^2"},{"type":"line","equation":"y = 2*x - 1"}]`;
+	// ── Prompt ────────────────────────────────────────────────────────────────
+	// We ask for two categories of curve:
+	//   "explicit"  → y = f(x) or x = f(y)  — handled by parseExpressionInput
+	//   "implicit"  → circle / ellipse described by centre + radii
+	//                 (these cannot be written as a single explicit function)
+	//
+	// The prompt deliberately avoids asking for implicit algebraic strings like
+	// "(x-h)^2/a^2 + (y-k)^2/b^2 = 1" because parseExpressionInput can't eval
+	// those.  Instead we request numeric parameters that we sample ourselves.
+	const TRACE_PROMPT = `Analyse this mathematical graph image carefully.
+ 
+Identify every clearly visible curve. For each one return a JSON object with these exact fields:
+ 
+For lines, parabolas, cubics, sine/cosine waves, and any curve expressible as y = f(x) or x = f(y):
+  {
+    "kind": "explicit",
+    "type": "line" | "parabola" | "cubic" | "sine" | "cosine" | "other",
+    "equation": "<typable expression — MUST start with 'y = ' or 'x = ', e.g. 'y = 2*x^2 - 3*x + 1'>"
+  }
+ 
+For circles and ellipses (which cannot be written as a single explicit function):
+  {
+    "kind": "implicit",
+    "type": "circle" | "ellipse",
+    "cx": <number — x coordinate of centre, standard math axes>,
+    "cy": <number — y coordinate of centre, standard math axes>,
+    "rx": <number — x-axis radius or semi-axis>,
+    "ry": <number — y-axis radius or semi-axis>
+  }
+ 
+Rules:
+- Use standard math convention: positive y is up.
+- For the "equation" field use only: +  -  *  /  ^  ()  x  y  sin  cos  tan  sqrt  abs  pi  e
+- Implicit multiplication like 2x must be written as 2*x.
+- Do NOT include implicit algebraic forms like "(x-1)^2 + y^2 = 4" — use the kind/cx/cy/rx/ry format instead.
+- If the graph has axis labels or tick marks, use them to calibrate coordinates.
+- Return ONLY a valid JSON array with no markdown, no explanation, no extra keys.
+ 
+Example output:
+[
+  {"kind":"explicit","type":"parabola","equation":"y = x^2 - 2"},
+  {"kind":"explicit","type":"line","equation":"y = 2*x + 1"},
+  {"kind":"implicit","type":"circle","cx":0,"cy":0,"rx":3,"ry":3}
+]`;
 
 	try {
-		// Dynamically import the Gemini SDK from esm.sh
 		const { GoogleGenAI } = await import('https://esm.sh/@google/genai');
-		const ai = new GoogleGenAI({ apiKey: 'YOUR_GEMINI_API_KEY' });
 
-		const response = await ai.models.generateContent({
-			model: 'gemini-3-flash-preview',
-			contents: [
-				{
-					role: 'user',
-					parts: [
-						{ text: TRACE_PROMPT },
-						{
-							inlineData: {
-								mimeType: 'image/jpeg',
-								data: base64
-							}
-						}
-					]
-				}
-			]
+		const apiKey = sessionStorage.getItem('gemini_api_key');
+		if (!apiKey) {
+			document.getElementById('settings-btn')?.click();
+			showToast('No Gemini API key found. Add yours in Settings.', 'warning', 5000);
+			throw new Error('No Gemini API key set.');
+		}
+		const ai = new GoogleGenAI({ apiKey });
+
+		const result = await ai.models.generateContent({
+			model: 'gemini-2.5-flash',
+			contents: [{
+				role: 'user',
+				parts: [
+					{ text: TRACE_PROMPT },
+					{ inlineData: { mimeType: 'image/jpeg', data: base64 } },
+				],
+			}],
 		});
 
-		const raw = response.text || '';
-
-		// Strip any accidental markdown fences
+		const raw = result.text || '';
 		const clean = raw.replace(/```json|```/g, '').trim();
 		const curves = JSON.parse(clean);
 
 		if (!Array.isArray(curves) || curves.length === 0) {
-			throw new Error('No curves returned');
+			throw new Error('No curves detected in this image.');
 		}
 
+		// One history snapshot covers all curves added in this trace session
 		pushHistory();
+
 		const TRACE_COLORS = ['#b22222', '#046307', '#5b0080', '#00113a', '#d4af37', '#5c4033'];
+		let added = 0;
 
 		curves.forEach((curve, i) => {
-			const expr = curve.equation;
-			if (!expr) return;
-			const parsed = parseExpressionInput(expr);
-			if (!parsed) return;
 			const color = TRACE_COLORS[i % TRACE_COLORS.length];
-			const stroke = buildPlottedStroke(parsed, color, 2);
-			if (!stroke) return;
 
-			normalizeStroke(stroke);
-			resampleStroke(stroke);
-			buildCatmullRomSpline(stroke);
-			classifyCurve(stroke);
-			recognizeExplicitForm(stroke);
-			stroke.explicitForm = { type: curve.type || 'plotted', eq: expr, rmse: 0, raw: expr };
-			buildSnappedPoints(stroke);
-			stroke.equationStrings = { explicit: `${curve.type || ''}: ${expr}`, x: null, y: null, note: '' };
-			strokes.push(stroke);
+			// ── Branch A: explicit  y = f(x)  or  x = f(y) ───────────────────
+			if (curve.kind === 'explicit') {
+				const expr = (curve.equation || '').trim();
+				if (!expr) return;
+
+				const parsed = parseExpressionInput(expr);
+				if (!parsed) {
+					console.warn('[Trace] Could not parse expression:', expr);
+					return;
+				}
+
+				// Build a stroke by sampling the function over the visible range
+				// (same as what the plot bar does, but without touching plotInput)
+				const W = cssW(), H = cssH(), SAMPLES = 400;
+				const points = [];
+				if (parsed.orientation === 'xy') {
+					const xMin = screenToWorld(0, 0).x;
+					const xMax = screenToWorld(W, 0).x;
+					for (let s = 0; s <= SAMPLES; s++) {
+						const x = xMin + (s / SAMPLES) * (xMax - xMin);
+						const yMath = parsed.fn(x);
+						if (!isFinite(yMath)) continue;
+						const y = -yMath; // world: +y down
+						if (worldToScreen(x, y).y < -H * 2 || worldToScreen(x, y).y > H * 3) continue;
+						points.push({ x, y });
+					}
+				} else {
+					const yWorldMin = screenToWorld(0, H).y;
+					const yWorldMax = screenToWorld(0, 0).y;
+					for (let s = 0; s <= SAMPLES; s++) {
+						const yWorld = yWorldMin + (s / SAMPLES) * (yWorldMax - yWorldMin);
+						const x = parsed.fn(-yWorld);
+						if (!isFinite(x)) continue;
+						if (worldToScreen(x, yWorld).x < -W * 2 || worldToScreen(x, yWorld).x > W * 3) continue;
+						points.push({ x, y: yWorld });
+					}
+				}
+				if (points.length < 2) return;
+
+				const stroke = {
+					color,
+					width: 2,
+					points,
+					isPlotted: true,
+					plottedExpr: expr,
+					plottedRaw: expr,
+				};
+
+				// Run the full standard pipeline — same as commitPlottedStroke but
+				// without the pushHistory / editingStrokeIndex side-effects
+				normalizeStroke(stroke);
+				resampleStroke(stroke);
+				buildCatmullRomSpline(stroke);
+				classifyCurve(stroke);
+				// Let recognizeExplicitForm run first so we get the canonical type,
+				// then override only the display equation with the user-facing expr.
+				recognizeExplicitForm(stroke);
+				// Preserve the user-supplied expression as the primary label, but
+				// keep whatever type recognizeExplicitForm resolved (line/parabola/etc.)
+				// so the snap-toggle and key-point logic work correctly.
+				stroke.explicitForm = {
+					type: stroke.explicitForm?.type || curve.type || 'plotted',
+					eq: expr,
+					rmse: stroke.explicitForm?.rmse ?? 0,
+					raw: expr,
+				};
+				buildSnappedPoints(stroke);
+				// generateEquationStrings respects explicitForm and produces the same
+				// card format (explicit line + optional parametric note) as hand-drawn strokes
+				generateEquationStrings(stroke);
+
+				strokes.push(stroke);
+				added++;
+				return;
+			}
+
+			// ── Branch B: implicit  circle / ellipse ──────────────────────────
+			// Sample the parametric form  (h + rx·cos θ,  k + ry·sin θ)
+			// in world space (world y = −math y) and feed through the full pipeline.
+			if (curve.kind === 'implicit') {
+				const cx = Number(curve.cx ?? 0);
+				const cy = Number(curve.cy ?? 0);  // math convention
+				const rx = Math.abs(Number(curve.rx ?? 1));
+				const ry = Math.abs(Number(curve.ry ?? 1));
+				if (!isFinite(cx) || !isFinite(cy) || rx < 1e-6 || ry < 1e-6) return;
+
+				const SAMPLES = 200;
+				const points = [];
+				for (let s = 0; s <= SAMPLES; s++) {
+					const theta = (s / SAMPLES) * Math.PI * 2;
+					points.push({
+						x: cx + rx * Math.cos(theta),
+						y: -(cy + ry * Math.sin(theta)), // world: flip y
+					});
+				}
+
+				const stroke = { color, width: 2, points };
+
+				normalizeStroke(stroke);
+				resampleStroke(stroke);
+				buildCatmullRomSpline(stroke);
+				classifyCurve(stroke);
+				recognizeExplicitForm(stroke);
+				buildSnappedPoints(stroke);
+				generateEquationStrings(stroke);
+
+				strokes.push(stroke);
+				added++;
+			}
 		});
 
+		if (added === 0) throw new Error('Detected curves could not be plotted — check the console for details.');
+
 		updateStrokeCount();
+		updateHint();
 		renderEquationPanel();
 		redraw();
 
 	} catch (err) {
 		console.error('[Draw2Function] traceImageCurves error:', err);
-		alert('Could not detect curves: ' + err.message);
+
+		// Classify the error into a human-readable toast message
+		const msg = (err.message || '').toLowerCase();
+		const errStr = String(err).toLowerCase();
+		const status = err.status || err.statusCode || err.code || 0;
+
+		// Don't double-toast — the "no API key" path already showed its own toast
+		const isNoKey = msg.includes('no gemini api key set');
+
+		// Detect invalid/bad key via message, stringified error, or HTTP status
+		const isInvalidKey =
+			status === 400 ||
+			status === 401 ||
+			msg.includes('api_key_invalid') ||
+			msg.includes('invalid api key') ||
+			msg.includes('api key not valid') ||
+			msg.includes('api_key') ||
+			msg.includes('invalid_api_key') ||
+			msg.includes('unauthorized') ||
+			msg.includes('unauthenticated') ||
+			errStr.includes('api_key_invalid') ||
+			errStr.includes('invalid_api_key') ||
+			errStr.includes('api key') ||
+			errStr.includes('[400]') ||
+			errStr.includes('[401]');
+
+		if (!isNoKey) {
+			let toastMsg, toastType;
+
+			if (isInvalidKey) {
+				toastMsg = 'Invalid API key. Please check your Gemini key in Settings.';
+				toastType = 'error';
+				// Auto-open settings so the user can fix it immediately
+				setTimeout(() => document.getElementById('settings-btn')?.click(), 400);
+			} else if (status === 403 || msg.includes('permission') || msg.includes('forbidden') || msg.includes('quota') || errStr.includes('[403]')) {
+				toastMsg = 'API access denied or quota exceeded. Check your Gemini key permissions.';
+				toastType = 'error';
+			} else if (status === 429 || msg.includes('rate limit') || msg.includes('resource_exhausted') || msg.includes('too many requests') || errStr.includes('[429]')) {
+				toastMsg = 'Rate limit reached. Wait a moment and try again.';
+				toastType = 'warning';
+			} else if (status >= 500 || msg.includes('internal') || msg.includes('server error') || msg.includes('unavailable')) {
+				toastMsg = 'Gemini service error. Please try again in a moment.';
+				toastType = 'warning';
+			} else if (msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('network')) {
+				toastMsg = 'Network error. Check your internet connection and try again.';
+				toastType = 'warning';
+			} else if (msg.includes('no curves detected')) {
+				toastMsg = 'No curves detected in this image. Try uploading a clearer graph.';
+				toastType = 'info';
+			} else if (msg.includes('could not be plotted')) {
+				toastMsg = 'Curves were detected but could not be plotted. Check the console for details.';
+				toastType = 'warning';
+			} else if (msg.includes('json') || msg.includes('parse') || msg.includes('unexpected token')) {
+				toastMsg = 'Unexpected response from Gemini. Please try again.';
+				toastType = 'warning';
+			} else {
+				toastMsg = 'Curve detection failed: ' + (err.message || 'Unknown error');
+				toastType = 'error';
+			}
+
+			showToast(toastMsg, toastType, 6000);
+		}
 	} finally {
 		if (btn) { btn.textContent = 'Trace curves'; btn.disabled = false; }
 	}
@@ -5238,3 +5546,49 @@ document.addEventListener('click', (e) => {
 		redraw();
 	}
 });
+
+// ─── Settings Modal ───────────────────────────────────────────────────────────
+
+(function () {
+	const modal = document.getElementById('settings-modal');
+	const closeBtn = document.getElementById('settings-close');
+	const settingsBtn = document.getElementById('settings-btn');
+	const input = document.getElementById('gemini-key-input');
+	const saveBtn = document.getElementById('gemini-key-save');
+	if (!modal || !settingsBtn) return;
+
+	// Never pre-fill with the saved key — show empty input every time
+	input.value = '';
+
+	settingsBtn.addEventListener('click', () => {
+		input.value = ''; // always open empty — key is stored but not shown
+		modal.classList.remove('hidden');
+		modal.style.display = 'flex';
+		setTimeout(() => input.focus(), 50);
+	});
+
+	function closeModal() {
+		modal.classList.add('hidden');
+		modal.style.display = '';
+	}
+
+	closeBtn.addEventListener('click', closeModal);
+	modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+	document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+
+	saveBtn.addEventListener('click', () => {
+		const key = input.value.trim();
+		if (key) {
+			sessionStorage.setItem('gemini_api_key', key);
+			input.value = ''; // clear immediately — never show the key again
+			closeModal();
+			showToast('API key saved for this session.', 'success');
+		} else {
+			// Highlight empty input
+			input.style.borderColor = 'rgba(178,34,34,0.6)';
+			setTimeout(() => { input.style.borderColor = ''; }, 1200);
+			showToast('Please enter a valid API key.', 'warning');
+		}
+	});
+	input.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveBtn.click(); });
+})();
