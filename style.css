@@ -402,7 +402,8 @@ body {
 
 /* Ensure flyouts stay within viewport on left side */
 #brush-control,
-#palette {
+#palette,
+#style-control {
   position: absolute;
   left: 100%;
   margin-left: 24px;
@@ -411,8 +412,43 @@ body {
 }
 
 .brush-flyout-trigger,
-.color-flyout-trigger {
+.color-flyout-trigger,
+.style-flyout-trigger {
   position: relative;
+}
+
+/* Style specific */
+.style-dot, .style-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--ghost-border);
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.2s ease;
+  padding: 0;
+}
+
+.style-dot:hover, .style-btn:hover {
+  background: rgba(255,255,255,0.4);
+  border-color: var(--ghost-border-hover);
+  color: var(--text-primary);
+}
+
+.style-dot.active, .style-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff !important;
+}
+
+.sel-style-options {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
 }
 
 

@@ -15,6 +15,7 @@ export const state = {
     isDrawing: false,
     activeColor: '#515f74',
     brushWidth: 3,
+    activeStrokeStyle: 'solid', // 'solid' | 'double' | 'dashed' | 'dotted'
 
     // ── Viewport ──────────────────────────────────────────────────────────────
     scale: 1,

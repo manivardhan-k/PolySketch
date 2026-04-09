@@ -41,6 +41,7 @@ import {
 	cssW,
 	cssH,
 	pointInImage,
+	pointInSelectionBox,
 } from './renderer.js';
 
 import {
@@ -170,11 +171,17 @@ function initCanvasListeners() {
 			state.currentStroke = {
 				color: targetStroke.color,
 				width: targetStroke.width,
+				style: targetStroke.style || 'solid',
 				points: [snapPoint],
 				_continueFrom: { ...ep, point: snapPoint, rawEnd },
 			};
 		} else {
-			state.currentStroke = { color: state.activeColor, width: state.brushWidth, points: [wp] };
+			state.currentStroke = {
+				color: state.activeColor,
+				width: state.brushWidth,
+				style: state.activeStrokeStyle,
+				points: [wp]
+			};
 		}
 		state.continuationTarget = null;
 		redraw();
@@ -224,7 +231,9 @@ function initCanvasListeners() {
 				if (state.selectedIndices.has(hitIdx)) state.selectedIndices.delete(hitIdx);
 				else state.selectedIndices.add(hitIdx);
 			} else {
-				state.selectedIndices = new Set([hitIdx]);
+				if (!state.selectedIndices.has(hitIdx)) {
+					state.selectedIndices = new Set([hitIdx]);
+				}
 			}
 			state.selectedImageIndex = null;
 			const wp2 = screenToWorld(sp.x, sp.y);
@@ -289,7 +298,22 @@ function initCanvasListeners() {
 			return;
 		}
 
-		// 5. Empty canvas — clear selection, start pan
+		// 5. Selection box hit-test (Group drag)
+		if (state.selectedIndices.size > 0 && pointInSelectionBox(sp.x, sp.y)) {
+			const wp2 = screenToWorld(sp.x, sp.y);
+			state.selectionDragState = {
+				type: 'move', startWorldX: wp2.x, startWorldY: wp2.y,
+				origStrokes: deepCopySelectedStrokes(), hasMoved: false,
+			};
+			// Re-render panels in case selection was just made (though rare here)
+			renderEquationPanel();
+			renderSelectionPanel();
+			renderImagePanel();
+			redraw();
+			return;
+		}
+
+		// 6. Empty canvas — clear selection, start pan
 		if (!e.shiftKey && (state.selectedIndices.size > 0 || state.selectedImageIndex !== null)) {
 			state.selectedIndices.clear();
 			state.selectedImageIndex = null;
@@ -506,6 +530,12 @@ state.canvas.addEventListener('pointermove', (e) => {
 					s.explicitForm = orig.explicitForm || s.explicitForm;
 				}
 				state.selectionDragState.hasMoved = true;
+				// Refresh equation strings live so panel stays in sync
+				for (const [idx] of state.selectionDragState.origStrokes) {
+					const s = state.strokes[idx];
+					if (s) generateEquationStrings(s);
+				}
+				renderEquationPanel();
 				redraw();
 
 			} else if (type === 'pan') {
@@ -527,8 +557,10 @@ state.canvas.addEventListener('pointermove', (e) => {
 			const hh = findHitHandle(sp.x, sp.y);
 			if (hh !== -1) {
 				state.canvas.style.cursor = getHandleCursor(hh);
+			} else if (state.selectedIndices.size > 0 && pointInSelectionBox(sp.x, sp.y)) {
+				state.canvas.style.cursor = 'move';
 			} else if (findStrokeAtScreenPoint(sp.x, sp.y) !== -1) {
-				state.canvas.style.cursor = state.selectedIndices.size > 0 ? 'move' : 'pointer';
+				state.canvas.style.cursor = 'pointer';
 			} else {
 				state.canvas.style.cursor = '';
 			}
@@ -616,6 +648,7 @@ state.canvas.addEventListener('pointerup', (e) => {
 							points: orig.points.map(p => ({ x: p.x, y: p.y })),
 							snappedPoints: orig.snappedPoints ? orig.snappedPoints.map(p => ({ x: p.x, y: p.y })) : null,
 							snapped: orig.snapped,
+							style: orig.style,
 							explicitForm: orig.explicitForm ? JSON.parse(JSON.stringify(orig.explicitForm)) : null,
 						});
 					}

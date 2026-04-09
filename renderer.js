@@ -124,6 +124,30 @@ export function getSelectionWorldBBox() {
     return { minX, minY, maxX, maxY };
 }
 
+/** Compute screen-space bounding box for current selection, including PAD. */
+export function getSelectionScreenBBox() {
+    if (state.selectedIndices.size === 0) return null;
+    const bbox = getSelectionWorldBBox();
+    if (!bbox) return null;
+
+    const PAD = 10;
+    const tl = worldToScreen(bbox.minX, bbox.minY);
+    const br = worldToScreen(bbox.maxX, bbox.maxY);
+    return {
+        x: tl.x - PAD,
+        y: tl.y - PAD,
+        w: (br.x - tl.x) + PAD * 2,
+        h: (br.y - tl.y) + PAD * 2
+    };
+}
+
+/** Hit-test screen point (sx, sy) against the selection bounding box. */
+export function pointInSelectionBox(sx, sy) {
+    const sbox = getSelectionScreenBBox();
+    if (!sbox) return false;
+    return sx >= sbox.x && sx <= sbox.x + sbox.w && sy >= sbox.y && sy <= sbox.y + sbox.h;
+}
+
 /** Return screen-space points for 8 resize handles of a selection box. */
 export function getHandleScreenPositions(bsx, bsy, bsw, bsh) {
     return [
@@ -331,6 +355,9 @@ export function renderStroke(stroke) {
     state.ctx.lineCap = 'round';
     state.ctx.lineJoin = 'round';
 
+    const style = stroke.style || 'solid';
+    applyStrokeStyle(state.ctx, style, stroke.width, state.scale);
+
     if (stroke.points.length < 2) {
         state.ctx.beginPath();
         state.ctx.arc(stroke.points[0].x, stroke.points[0].y, stroke.width / (2 * state.scale), 0, Math.PI * 2);
@@ -339,19 +366,60 @@ export function renderStroke(stroke) {
         return;
     }
 
-    state.ctx.beginPath();
-    state.ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+    const drawPath = () => {
+        state.ctx.beginPath();
+        state.ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+        for (let i = 1; i < stroke.points.length - 1; i++) {
+            const midX = (stroke.points[i].x + stroke.points[i + 1].x) / 2;
+            const midY = (stroke.points[i].y + stroke.points[i + 1].y) / 2;
+            state.ctx.quadraticCurveTo(stroke.points[i].x, stroke.points[i].y, midX, midY);
+        }
+        const last = stroke.points[stroke.points.length - 1];
+        state.ctx.lineTo(last.x, last.y);
+        state.ctx.stroke();
+    };
 
-    for (let i = 1; i < stroke.points.length - 1; i++) {
-        const midX = (stroke.points[i].x + stroke.points[i + 1].x) / 2;
-        const midY = (stroke.points[i].y + stroke.points[i + 1].y) / 2;
-        state.ctx.quadraticCurveTo(stroke.points[i].x, stroke.points[i].y, midX, midY);
+    if (style === 'double') {
+        // Pass 1: Outer thick line
+        state.ctx.lineWidth = (stroke.width + 2) / state.scale;
+        drawPath();
+        // Pass 2: Inner "gap" line (using canvas background color)
+        state.ctx.save();
+        state.ctx.strokeStyle = '#f6fafe'; // Same as var(--canvas-bg)
+        state.ctx.lineWidth = (stroke.width * 0.4) / state.scale;
+        state.ctx.setLineDash([]); // Gap is always solid
+        drawPath();
+        state.ctx.restore();
+    } else {
+        drawPath();
     }
 
-    const last = stroke.points[stroke.points.length - 1];
-    state.ctx.lineTo(last.x, last.y);
-    state.ctx.stroke();
     state.ctx.restore();
+}
+
+/** Helper to set context line style based on our stroke types. */
+function applyStrokeStyle(ctx, style, width, scale) {
+    // scale is used to convert pixel-based patterns back to world units
+    const safeScale = scale || 1;
+
+    if (style === 'dashed') {
+        // Desired visual lengths in pixels
+        const dashPx = Math.max(12, width * 2.0);
+        const gapPx = Math.max(8, width * 1.0);
+
+        // With round caps, we must adjust the dash array to prevent segments from merging.
+        // Dash array [D, G] with round caps produces visual dash D+W and visual gap G-W.
+        ctx.setLineDash([(dashPx - width) / safeScale, (gapPx + width) / safeScale]);
+        ctx.lineCap = 'round';
+    } else if (style === 'dotted') {
+        // Using round caps with near-zero dash length creates perfect circles
+        const gapPx = width * 1.5;
+        ctx.setLineDash([0.01 / safeScale, gapPx / safeScale]);
+        ctx.lineCap = 'round';
+    } else {
+        ctx.setLineDash([]);
+        ctx.lineCap = 'round';
+    }
 }
 
 /**
@@ -373,19 +441,38 @@ export function renderSplineCurve(stroke) {
     state.ctx.lineCap = 'round';
     state.ctx.lineJoin = 'round';
 
+    const style = stroke.style || 'solid';
+    applyStrokeStyle(state.ctx, style, stroke.width, state.scale);
+
     const STEPS = 200;
-    state.ctx.beginPath();
-    let first = true;
-    for (const seg of spline.segments) {
-        for (let i = 0; i <= STEPS; i++) {
-            const u = i / STEPS;
-            const x = evaluatePolynomial(seg.ax, u);
-            const y = evaluatePolynomial(seg.ay, u);
-            if (first) { state.ctx.moveTo(x, y); first = false; }
-            else state.ctx.lineTo(x, y);
+    const drawSpline = () => {
+        state.ctx.beginPath();
+        let first = true;
+        for (const seg of spline.segments) {
+            for (let i = 0; i <= STEPS; i++) {
+                const u = i / STEPS;
+                const x = evaluatePolynomial(seg.ax, u);
+                const y = evaluatePolynomial(seg.ay, u);
+                if (first) { state.ctx.moveTo(x, y); first = false; }
+                else state.ctx.lineTo(x, y);
+            }
         }
+        state.ctx.stroke();
+    };
+
+    if (style === 'double') {
+        state.ctx.lineWidth = (stroke.width + 2) / state.scale;
+        drawSpline();
+        state.ctx.save();
+        state.ctx.strokeStyle = '#f6fafe';
+        state.ctx.lineWidth = (stroke.width * 0.4) / state.scale;
+        state.ctx.setLineDash([]);
+        drawSpline();
+        state.ctx.restore();
+    } else {
+        drawSpline();
     }
-    state.ctx.stroke();
+
     state.ctx.restore();
 }
 
@@ -432,14 +519,32 @@ export function renderSnappedStroke(stroke) {
     state.ctx.lineWidth = stroke.width / state.scale;
     state.ctx.lineCap = 'round';
     state.ctx.lineJoin = 'round';
-    state.ctx.setLineDash([]);
 
-    state.ctx.beginPath();
-    state.ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) {
-        state.ctx.lineTo(pts[i].x, pts[i].y);
+    const style = stroke.style || 'solid';
+    applyStrokeStyle(state.ctx, style, stroke.width, state.scale);
+
+    const drawSnapped = () => {
+        state.ctx.beginPath();
+        state.ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+            state.ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        state.ctx.stroke();
+    };
+
+    if (style === 'double') {
+        state.ctx.lineWidth = (stroke.width + 2) / state.scale;
+        drawSnapped();
+        state.ctx.save();
+        state.ctx.strokeStyle = '#f6fafe';
+        state.ctx.lineWidth = (stroke.width * 0.4) / state.scale;
+        state.ctx.setLineDash([]);
+        drawSnapped();
+        state.ctx.restore();
+    } else {
+        drawSnapped();
     }
-    state.ctx.stroke();
+
     state.ctx.restore();
 }
 
@@ -514,6 +619,30 @@ export function renderSelectionOverlay() {
         state.ctx.lineWidth = 1.5;
         state.ctx.strokeRect(h.x - 4, h.y - 4, 9, 9);
     }
+
+    // Group badge — shown when 2+ strokes are selected
+    if (state.selectedIndices.size > 1) {
+        const label = `${state.selectedIndices.size} grouped`;
+        const monoFont = getComputedStyle(document.documentElement)
+            .getPropertyValue('--font-mono').trim() || 'monospace';
+        state.ctx.font = `500 11px ${monoFont}`;
+        const tw = state.ctx.measureText(label).width;
+        const badgeW = tw + 16;
+        const badgeH = 20;
+        const badgeX = bsx + (bsw - badgeW) / 2;
+        const badgeY = bsy - badgeH - 6;
+
+        state.ctx.fillStyle = 'rgba(81, 95, 116, 0.82)';
+        state.ctx.beginPath();
+        state.ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 6);
+        state.ctx.fill();
+
+        state.ctx.fillStyle = '#ffffff';
+        state.ctx.textAlign = 'center';
+        state.ctx.textBaseline = 'middle';
+        state.ctx.fillText(label, badgeX + badgeW / 2, badgeY + badgeH / 2);
+    }
+
     state.ctx.restore();
 }
 

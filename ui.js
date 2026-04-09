@@ -42,6 +42,7 @@ import {
     getHandleCursor,
     getImageHandlePositions,
     pointInImage,
+    pointInSelectionBox,
 } from './renderer.js';
 
 // ─── Toast Notifications ─────────────────────────────────────────────────────
@@ -529,11 +530,11 @@ export function erasePartialAt(sx, sy) {
             if (keep[i]) {
                 segment.push(srcPts[i]);
             } else {
-                if (segment.length >= 1) newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
+                if (segment.length >= 1) newStrokes.push({ color: stroke.color, width: stroke.width, style: stroke.style, points: segment });
                 segment = [];
             }
         }
-        if (segment.length >= 1) newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
+        if (segment.length >= 1) newStrokes.push({ color: stroke.color, width: stroke.width, style: stroke.style, points: segment });
     }
 
     if (changed) {
@@ -574,6 +575,7 @@ export function deepCopySelectedStrokes() {
             points: s.points.map(p => ({ x: p.x, y: p.y })),
             snappedPoints: s.snappedPoints ? s.snappedPoints.map(p => ({ x: p.x, y: p.y })) : null,
             snapped: s.snapped,
+            style: s.style,
             explicitForm: s.explicitForm ? JSON.parse(JSON.stringify(s.explicitForm)) : null,
         });
     }
@@ -612,6 +614,42 @@ export function findStrokeAtScreenPoint(sx, sy, radius = 14) {
     return best;
 }
 
+export function setActiveStrokeStyle(style) {
+    state.activeStrokeStyle = style;
+    const dots = document.querySelectorAll('.style-dot');
+    dots.forEach(d => d.classList.toggle('active', d.dataset.style === style));
+
+    const styleBtnSvg = document.querySelector('#style-btn svg');
+    if (styleBtnSvg) {
+        if (style === 'solid') {
+            styleBtnSvg.innerHTML = '<line x1="3" y1="12" x2="21" y2="12" />';
+        } else if (style === 'double') {
+            styleBtnSvg.innerHTML = '<line x1="3" y1="9" x2="21" y2="9" /><line x1="3" y1="15" x2="21" y2="15" />';
+        } else if (style === 'dashed') {
+            styleBtnSvg.innerHTML = '<line x1="3" y1="12" x2="8" y2="12" /><line x1="13" y1="12" x2="16" y2="12" /><line x1="21" y1="12" x2="22" y2="12" />';
+        } else if (style === 'dotted') {
+            // Using stroke-width for dots as in DOT definition
+            styleBtnSvg.innerHTML = '<line x1="4" y1="12" x2="4.01" y2="12" /><line x1="12" y1="12" x2="12.01" y2="12" /><line x1="20" y1="12" x2="20.01" y2="12" />';
+            styleBtnSvg.setAttribute('stroke-width', '3');
+        }
+        if (style !== 'dotted') styleBtnSvg.setAttribute('stroke-width', '2');
+    }
+}
+
+export function applyStrokeStyleToSelection(style) {
+    if (state.selectedIndices.size === 0) return;
+    pushHistory();
+    for (const idx of state.selectedIndices) {
+        if (state.strokes[idx]) state.strokes[idx].style = style;
+    }
+    redraw();
+}
+
+export function updateSelectionStyleActive(style) {
+    const btns = document.querySelectorAll('.sel-style-options .style-btn');
+    btns.forEach(b => b.classList.toggle('active', b.dataset.style === style));
+}
+
 
 /**
  * Show or hide the selection contextual panel.
@@ -647,6 +685,12 @@ export function renderSelectionPanel() {
         const label = document.getElementById('sel-brush-value');
         if (slider) slider.value = firstStroke.width;
         if (label) label.textContent = `${firstStroke.width}px`;
+        
+        const style = firstStroke.style || 'solid';
+        updateSelectionStyleActive(style);
+        if (state.selectedIndices.size === 1) {
+            setActiveStrokeStyle(style);
+        }
     }
 }
 
@@ -923,7 +967,7 @@ export function parseExpressionInput(raw) {
  * Sample a parsed function over the visible world range and build a stroke.
  * Returns the stroke or null if too few valid points were produced.
  */
-export function buildPlottedStroke(parsed, color, width) {
+export function buildPlottedStroke(parsed, color, width, style) {
     const W = cssW(), H = cssH(), SAMPLES = 400;
     const points = [];
 
@@ -954,10 +998,11 @@ export function buildPlottedStroke(parsed, color, width) {
     return {
         color: color || state.activeColor,
         width: width || state.brushWidth,
+        style: style || state.activeStrokeStyle || 'solid',
         points,
         isPlotted: true,
-        plottedExpr: state.plotInput.value.trim(),
-        plottedRaw: state.plotInput.value.trim(),
+        plottedExpr: parsed.raw,
+        plottedRaw: parsed.raw,
     };
 }
 
@@ -1032,13 +1077,14 @@ export function tryPlot() {
         return;
     }
 
-    let color = state.activeColor, width = state.brushWidth;
+    let color = state.activeColor, width = state.brushWidth, style = state.activeStrokeStyle;
     if (state.editingStrokeIndex !== null && state.strokes[state.editingStrokeIndex]) {
         color = state.strokes[state.editingStrokeIndex].color;
         width = state.strokes[state.editingStrokeIndex].width;
+        style = state.strokes[state.editingStrokeIndex].style || 'solid';
     }
 
-    const stroke = buildPlottedStroke(parsed, color, width);
+    const stroke = buildPlottedStroke(parsed, color, width, style);
     if (!stroke) {
         state.plotInput.style.color = 'var(--danger)';
         setTimeout(() => { state.plotInput.style.color = ''; }, 800);
@@ -1059,6 +1105,7 @@ export function exportCanvas() {
         const entry = {
             color: s.color,
             width: s.width,
+            style: s.style || 'solid',
             points: s.points.filter(p => isFinite(p.x) && isFinite(p.y)),
         };
         if (s.isCSV) entry.isCSV = true;
@@ -1103,6 +1150,7 @@ export function importCanvas(file) {
             const s = {
                 color: entry.color || '#515f74',
                 width: typeof entry.width === 'number' ? entry.width : 3,
+                style: entry.style || 'solid',
                 points: entry.points.filter(p => isFinite(p.x) && isFinite(p.y)),
             };
             if (!s.points.length) continue;
@@ -1110,7 +1158,7 @@ export function importCanvas(file) {
             if (entry.isPlotted && entry.plottedRaw) {
                 const parsed = parseExpressionInput(entry.plottedRaw);
                 if (parsed) {
-                    const rebuilt = buildPlottedStroke(parsed, s.color, s.width);
+                    const rebuilt = buildPlottedStroke(parsed, s.color, s.width, s.style);
                     if (rebuilt) {
                         normalizeStroke(rebuilt);
                         resampleStroke(rebuilt);
@@ -1169,8 +1217,9 @@ export function exportLastStrokeAsCSV() {
     const validPts = exportPts.filter(p => isFinite(p.x) && isFinite(p.y));
     if (validPts.length === 0) return;
 
+    const meta = `# style:${stroke.style || 'solid'},width:${stroke.width},color:${stroke.color}`;
     const rows = validPts.map(p => `${p.x.toFixed(1)},${(-p.y).toFixed(1)}`);
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
+    const blob = new Blob([[meta, ...rows].join('\n')], { type: 'text/csv' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'stroke.csv';
@@ -1371,6 +1420,8 @@ Example output:
  * Called once from app.js after DOM is ready.
  */
 export function initUI() {
+    // Initial UI state
+    setActiveStrokeStyle(state.activeStrokeStyle || 'solid');
     // Plot bar
     if (state.plotBtn) state.plotBtn.addEventListener('click', tryPlot);
     if (state.plotInput) {
@@ -1489,9 +1540,22 @@ export function initUI() {
             reader.onload = (event) => {
                 const lines = event.target.result.split('\n');
                 const points = [];
+                let color = state.activeColor, width = state.brushWidth, style = state.activeStrokeStyle;
+                
                 for (const line of lines) {
                     const trimmed = line.trim();
                     if (!trimmed) continue;
+                    
+                    if (trimmed.startsWith('#')) {
+                        const mStyle = trimmed.match(/style:([a-z]+)/);
+                        if (mStyle) style = mStyle[1];
+                        const mWidth = trimmed.match(/width:([0-9.]+)/);
+                        if (mWidth) width = parseFloat(mWidth[1]);
+                        const mColor = trimmed.match(/color:(#[0-9a-fA-F]+)/);
+                        if (mColor) color = mColor[1];
+                        continue;
+                    }
+                    
                     const parts = trimmed.split(',');
                     if (parts.length < 2) continue;
                     const x = parseFloat(parts[0]), y = parseFloat(parts[1]);
@@ -1504,7 +1568,7 @@ export function initUI() {
                     return;
                 }
                 pushHistory();
-                const csvStroke = { color: state.activeColor, width: state.brushWidth, points, isCSV: true };
+                const csvStroke = { color, width, style, points, isCSV: true };
                 normalizeStroke(csvStroke);
                 buildCSVSamples(csvStroke);
                 buildCatmullRomSpline(csvStroke);
@@ -1549,6 +1613,8 @@ export function initUI() {
             if (e.target.closest('.flyout-panel')) return;
             state.palette.classList.toggle('visible');
             if (state.brushControl) state.brushControl.classList.remove('visible');
+            const styleControl = document.getElementById('style-control');
+            if (styleControl) styleControl.classList.remove('visible');
         });
     }
     if (state.brushBtn && state.brushControl) {
@@ -1556,11 +1622,44 @@ export function initUI() {
             if (e.target.closest('.flyout-panel')) return;
             state.brushControl.classList.toggle('visible');
             if (state.palette) state.palette.classList.remove('visible');
+            const styleControl = document.getElementById('style-control');
+            if (styleControl) styleControl.classList.remove('visible');
         });
     }
+
+    const styleBtn = document.getElementById('style-btn');
+    const styleControl = document.getElementById('style-control');
+    if (styleBtn && styleControl) {
+        styleBtn.addEventListener('click', (e) => {
+            if (e.target.closest('.flyout-panel')) return;
+            styleControl.classList.toggle('visible');
+            if (state.palette) state.palette.classList.remove('visible');
+            if (state.brushControl) state.brushControl.classList.remove('visible');
+        });
+    }
+
+    const styleDots = document.querySelectorAll('.style-dot');
+    styleDots.forEach(dot => {
+        dot.addEventListener('click', () => {
+            setActiveStrokeStyle(dot.dataset.style);
+            if (styleControl) styleControl.classList.remove('visible');
+        });
+    });
+
+    const selStyleBtns = document.querySelectorAll('.style-btn');
+    selStyleBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+            const style = btn.dataset.style;
+            applyStrokeStyleToSelection(style);
+            updateSelectionStyleActive(style);
+        });
+    });
     document.addEventListener('click', (e) => {
         if (state.palette && state.colorBtn && !state.colorBtn.contains(e.target)) { state.isPickingColor = false; state.palette.classList.remove('visible'); }
         if (state.brushControl && state.brushBtn && !state.brushBtn.contains(e.target)) state.brushControl.classList.remove('visible');
+        const styleBtn = document.getElementById('style-btn');
+        const styleControl = document.getElementById('style-control');
+        if (styleControl && styleBtn && !styleBtn.contains(e.target)) styleControl.classList.remove('visible');
     });
 
     if (state.brushSlider) {
@@ -1766,6 +1865,8 @@ export function initUI() {
         const isPlotBar = e.target.closest('#plot-bar');
         const isEqCard = e.target.closest('.eq-card');
         const isCanvas = e.target.closest('#drawing-canvas');
+        const isSelectionPanel = e.target.closest('#selection-panel');
+        const isImagePanel = e.target.closest('#image-panel');
         const isCanvasStrokeHit = isCanvas && state.mode === 'cursor' && (() => {
             const sp = { x: e.clientX - state.canvas.getBoundingClientRect().left, y: e.clientY - state.canvas.getBoundingClientRect().top };
             return findStrokeAtScreenPoint(sp.x, sp.y) !== -1;
@@ -1778,7 +1879,7 @@ export function initUI() {
             }, 220);
         }
 
-        if (isEqCard || isCanvas || e.target.closest('.toolbar') || isPlotBar || e.target.closest('button')) return;
+        if (isEqCard || isCanvas || e.target.closest('.toolbar') || isPlotBar || e.target.closest('button') || isSelectionPanel || isImagePanel) return;
 
         let cleared = false;
         if (state.selectedIndices.size > 0 || state.selectedImageIndex !== null) {
@@ -1803,4 +1904,5 @@ export function initUI() {
         document.addEventListener('click', (e) => { if (!appNameChip.contains(e.target)) shortcutsPopup.classList.add('hidden'); });
         document.addEventListener('keydown', (e) => { if (e.key === 'Escape') shortcutsPopup.classList.add('hidden'); });
     }
+
 }
