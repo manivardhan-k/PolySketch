@@ -40,6 +40,7 @@ export const state = {
     continuationTarget: null,
     editingStrokeIndex: null,
     isPartialErasing: false,
+    _panAnimHandle: null,
 
     // ── Dim animation ─────────────────────────────────────────────────────────
     dimOpacity: 1.0,

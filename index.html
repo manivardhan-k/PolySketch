@@ -342,91 +342,94 @@
     <!-- 3 & 4. Right Group (Right Toolbar + Equations Pane) -->
     <div id="right-group-container">
 
-      <!-- Right Toolbar -->
-      <div id="toolbar-right" class="floating-island pill-toolbar">
-        <button id="undo-btn" class="tool-btn tool-btn--mode" title="Undo (Ctrl+Z)" aria-label="Undo">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <path d="M9 14 4 9l5-5" />
-            <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-          </svg>
-        </button>
-        <button id="redo-btn" class="tool-btn tool-btn--mode" title="Redo (Ctrl+Y)" aria-label="Redo">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <path d="M15 14l5-5-5-5" />
-            <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
-          </svg>
-        </button>
+      <!-- Right Toolbars Stack (Top & Bottom islands) -->
+      <div id="right-toolbars-stack">
+        
+        <!-- Top Toolbar (History & Settings) -->
+        <div id="toolbar-top-right" class="floating-island pill-toolbar">
+          <button id="undo-btn" class="tool-btn tool-btn--mode" title="Undo (Ctrl+Z)" aria-label="Undo">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 14 4 9l5-5" />
+              <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+            </svg>
+          </button>
+          <button id="redo-btn" class="tool-btn tool-btn--mode" title="Redo (Ctrl+Y)" aria-label="Redo">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15 14l5-5-5-5" />
+              <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
+            </svg>
+          </button>
+          <div class="toolbar-sep-vertical"></div>
+          <button id="settings-btn" class="tool-btn tool-btn--mode" title="Settings" aria-label="Settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path
+                d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+        </div>
 
-        <div class="toolbar-sep-horizontal"></div>
+        <!-- Utility Toolbar (File I/O & Image) -->
+        <div id="toolbar-right" class="floating-island pill-toolbar">
+          <button id="img-upload-btn" class="tool-btn tool-btn--mode" title="Upload image for tracing"
+            aria-label="Upload image">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <polyline points="21 15 16 10 5 21" />
+            </svg>
+          </button>
+          <input type="file" id="img-file-input" accept="image/*" style="display: none;" />
 
-        <button id="img-upload-btn" class="tool-btn tool-btn--mode" title="Upload image for tracing"
-          aria-label="Upload image">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-            <circle cx="8.5" cy="8.5" r="1.5" />
-            <polyline points="21 15 16 10 5 21" />
-          </svg>
-        </button>
-        <input type="file" id="img-file-input" accept="image/*" style="display: none;" />
+          <div class="toolbar-sep-horizontal"></div>
 
-        <div class="toolbar-sep-horizontal"></div>
+          <button id="csv-upload-btn" class="tool-btn tool-btn--mode" title="Import CSV points" aria-label="Import CSV">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <line x1="12" y1="3" x2="12" y2="14" />
+              <polyline points="7 10 12 15 17 10" />
+            </svg>
+          </button>
+          <input type="file" id="csv-file-input" accept=".csv" style="display: none;" />
 
-        <button id="csv-upload-btn" class="tool-btn tool-btn--mode" title="Import CSV points" aria-label="Import CSV">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <line x1="12" y1="3" x2="12" y2="14" />
-            <polyline points="7 10 12 15 17 10" />
-          </svg>
-        </button>
-        <input type="file" id="csv-file-input" accept=".csv" style="display: none;" />
+          <button id="export-csv-btn" class="tool-btn tool-btn--mode" title="Export last stroke as CSV"
+            aria-label="Export CSV">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <line x1="12" y1="14" x2="12" y2="3" />
+              <polyline points="7 8 12 3 17 8" />
+            </svg>
+          </button>
 
-        <button id="export-csv-btn" class="tool-btn tool-btn--mode" title="Export last stroke as CSV"
-          aria-label="Export CSV">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-            <line x1="12" y1="14" x2="12" y2="3" />
-            <polyline points="7 8 12 3 17 8" />
-          </svg>
-        </button>
+          <div class="toolbar-sep-horizontal"></div>
 
-        <div class="toolbar-sep-horizontal"></div>
+          <button id="import-canvas-btn" class="tool-btn tool-btn--mode" title="Import canvas from JSON"
+            aria-label="Import canvas JSON">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="12" x2="12" y2="21" />
+              <polyline points="9 18 12 21 15 18" />
+              <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
+            </svg>
+          </button>
+          <input type="file" id="import-canvas-input" accept=".json" style="display: none;" />
 
-        <button id="import-canvas-btn" class="tool-btn tool-btn--mode" title="Import canvas from JSON"
-          aria-label="Import canvas JSON">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <line x1="12" y1="12" x2="12" y2="21" />
-            <polyline points="9 18 12 21 15 18" />
-            <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
-          </svg>
-        </button>
-        <input type="file" id="import-canvas-input" accept=".json" style="display: none;" />
-
-        <button id="export-canvas-btn" class="tool-btn tool-btn--mode" title="Export canvas as JSON"
-          aria-label="Export canvas JSON">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="16 16 12 12 8 16" />
-            <line x1="12" y1="12" x2="12" y2="21" />
-            <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
-          </svg>
-        </button>
-
-        <div class="toolbar-sep-horizontal"></div>
-        <button id="settings-btn" class="tool-btn tool-btn--mode" title="Settings" aria-label="Settings">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3" />
-            <path
-              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-        </button>
-
+          <button id="export-canvas-btn" class="tool-btn tool-btn--mode" title="Export canvas as JSON"
+            aria-label="Export canvas JSON">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="16 16 12 12 8 16" />
+              <line x1="12" y1="12" x2="12" y2="21" />
+              <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <!-- Right Pane -->

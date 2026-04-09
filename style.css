@@ -256,10 +256,25 @@ body {
   bottom: calc(var(--status-h) + 24px);
   display: flex;
   flex-direction: row;
-  align-items: flex-end;
+  align-items: stretch;
+  /* Stretch to allow top/bottom positioning inside children */
   gap: 16px;
   z-index: 10;
   pointer-events: none;
+}
+
+#right-toolbars-stack {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  /* Align both islands to the right of this column */
+  height: 100%;
+  pointer-events: none;
+}
+
+#right-toolbars-stack>* {
+  pointer-events: auto;
 }
 
 #right-group-container>* {
@@ -268,7 +283,8 @@ body {
 
 /* 3. Right Toolbar */
 #toolbar-right {
-  position: relative;
+  right: calc(var(--right-pane-width) + 5px);
+  bottom: 0px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -283,14 +299,29 @@ body {
     0 2px 10px rgba(60, 80, 100, 0.10),
     0 1px 3px rgba(60, 80, 100, 0.06),
     inset 0 1px 0 rgba(255, 255, 255, 0.58);
-  transition:
-    background 0.25s ease,
-    box-shadow 0.25s ease,
-    border-color 0.25s ease,
-    transform 0.25s ease;
+  transition: all 0.25s ease;
 }
 
-#toolbar-right:hover {
+#toolbar-top-right {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 6px 12px;
+  gap: 12px;
+  border-radius: 40px;
+  background: rgba(240, 246, 252, 0.60);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.50);
+  box-shadow:
+    0 2px 10px rgba(60, 80, 100, 0.10),
+    0 1px 3px rgba(60, 80, 100, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.58);
+  transition: all 0.25s ease;
+}
+
+#toolbar-right:hover,
+#toolbar-top-right:hover {
   background: rgba(240, 246, 252, 0.80);
   border-color: rgba(255, 255, 255, 0.72);
   box-shadow:
@@ -322,6 +353,13 @@ body {
   height: 1px;
   background: var(--ghost-border);
   margin: 4px 0;
+}
+
+.toolbar-sep-vertical {
+  width: 1px;
+  height: 20px;
+  background: var(--ghost-border);
+  margin: 0 4px;
 }
 
 /* Erase submode positioning */
@@ -418,7 +456,8 @@ body {
 }
 
 /* Style specific */
-.style-dot, .style-btn {
+.style-dot,
+.style-btn {
   width: 32px;
   height: 32px;
   border-radius: 50%;
@@ -433,13 +472,15 @@ body {
   padding: 0;
 }
 
-.style-dot:hover, .style-btn:hover {
-  background: rgba(255,255,255,0.4);
+.style-dot:hover,
+.style-btn:hover {
+  background: rgba(255, 255, 255, 0.4);
   border-color: var(--ghost-border-hover);
   color: var(--text-primary);
 }
 
-.style-dot.active, .style-btn.active {
+.style-dot.active,
+.style-btn.active {
   background: var(--accent);
   border-color: var(--accent);
   color: #ffffff !important;

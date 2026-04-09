@@ -841,6 +841,7 @@ function _buildEqCard(stroke, idx) {
             if (state.selectedImageIndex !== null) { state.selectedImageIndex = null; state.imageDragState = null; renderImagePanel(); }
         }
         renderEquationPanel();
+        _panToStrokeIfNecessary(idx);
         clearTimeout(state._selPanelRevealTimer);
         state._selPanelRevealTimer = setTimeout(() => {
             if (!state._isDoubleClickPending) {
@@ -1905,4 +1906,74 @@ export function initUI() {
         document.addEventListener('keydown', (e) => { if (e.key === 'Escape') shortcutsPopup.classList.add('hidden'); });
     }
 
+}
+
+/** Determine if stroke is currently visible in viewport. If not, pan to center it. */
+function _panToStrokeIfNecessary(idx) {
+    const stroke = state.strokes[idx];
+    if (!stroke || !stroke.points.length) return;
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of stroke.points) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+    }
+
+    const sMin = worldToScreen(minX, minY);
+    const sMax = worldToScreen(maxX, maxY);
+
+    const pad = 40; // Screen-pixel padding for "already on screen" check
+    const isVisible = (
+        sMin.x >= pad &&
+        sMin.y >= pad &&
+        sMax.x <= state.canvas.width - pad &&
+        sMax.y <= state.canvas.height - pad
+    );
+
+    if (!isVisible) {
+        const centerX = (minX + maxX) / 2;
+        const centerY = (minY + maxY) / 2;
+        const targetX = state.canvas.width / 2 - (centerX * state.scale);
+        const targetY = state.canvas.height / 2 - (centerY * state.scale);
+        animatePanTo(targetX, targetY);
+    }
+}
+
+/** Smoothly animate state.xOffset/yOffset to target values. */
+export function animatePanTo(targetX, targetY, duration = 400) {
+    cancelPanAnimation();
+
+    const startX = state.xOffset;
+    const startY = state.yOffset;
+    const startTime = performance.now();
+
+    function step(now) {
+        const elapsed = now - startTime;
+        const progress = Math.min(elapsed / duration, 1);
+        
+        // Quad ease-out
+        const t = progress * (2 - progress);
+        
+        state.xOffset = startX + (targetX - startX) * t;
+        state.yOffset = startY + (targetY - startY) * t;
+        
+        redraw();
+
+        if (progress < 1) {
+            state._panAnimHandle = requestAnimationFrame(step);
+        } else {
+            state._panAnimHandle = null;
+        }
+    }
+    state._panAnimHandle = requestAnimationFrame(step);
+}
+
+/** Stop any active pan animation. To be called on user interaction. */
+export function cancelPanAnimation() {
+    if (state._panAnimHandle) {
+        cancelAnimationFrame(state._panAnimHandle);
+        state._panAnimHandle = null;
+    }
 }

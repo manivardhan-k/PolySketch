@@ -69,6 +69,7 @@ import {
 	deepCopySelectedStrokes,
 	openPlotBar,
 	closePlotBar,
+	cancelPanAnimation,
 	updateHistoryButtons,
 	ZOOM_STEP,
 	initUI,
@@ -136,9 +137,10 @@ function initCanvasListeners() {
 	if (!state.canvas) return;
 
 	state.canvas.addEventListener('pointerdown', (e) => {
-	e.preventDefault();
-	state.canvas.setPointerCapture(e.pointerId);
-	state.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+		cancelPanAnimation();
+		e.preventDefault();
+		state.canvas.setPointerCapture(e.pointerId);
+		state.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
 	markInteracted();
 
