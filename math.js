@@ -1,0 +1,1277 @@
+/**
+ * math.js — Draw2Function pure computation layer
+ *
+ * No DOM access. No state reads. No side-effects beyond the stroke object
+ * passed into each function. Safe to import anywhere and unit-test in isolation.
+ *
+ * Dependency order: math.js ← renderer.js ← ui.js ← app.js
+ */
+
+
+
+// ─── Polynomial Evaluation ────────────────────────────────────────────────────
+
+/**
+ * Evaluate a polynomial at parameter value `t` using Horner's method.
+ * coeffs[i] is the coefficient of t^i  (coeffs[0] = constant term).
+ *
+ * @param {number[]} coeffs
+ * @param {number}   t
+ * @returns {number}
+ */
+export function evaluatePolynomial(coeffs, t) {
+    let val = 0;
+    for (let i = coeffs.length - 1; i >= 0; i--) {
+        val = val * t + coeffs[i];
+    }
+    return val;
+}
+
+// ─── Least-Squares Solver ─────────────────────────────────────────────────────
+
+/**
+ * Build the N × (degree+1) Vandermonde design matrix A in row-major order.
+ * Row i = [1, t_i, t_i², …, t_i^degree].
+ *
+ * @returns {{ A: Float64Array, N: number, cols: number }}
+ */
+export function buildDesignMatrix(samples, degree) {
+    const N = samples.length;
+    const cols = degree + 1;
+    const A = new Float64Array(N * cols);
+    for (let i = 0; i < N; i++) {
+        let tp = 1;
+        const t = samples[i].t;
+        for (let j = 0; j < cols; j++) {
+            A[i * cols + j] = tp;
+            tp *= t;
+        }
+    }
+    return { A, N, cols };
+}
+
+/**
+ * Solve the least-squares normal equations  AᵀA · c = Aᵀb
+ * using Gaussian elimination with partial pivoting.
+ *
+ * Returns an array of `cols` coefficients, or null if the matrix is singular.
+ */
+export function solveLeastSquares(A, N, cols, b) {
+    const ATA = new Float64Array(cols * cols);
+    const ATb = new Float64Array(cols);
+
+    for (let j = 0; j < cols; j++) {
+        for (let k = 0; k < cols; k++) {
+            let s = 0;
+            for (let i = 0; i < N; i++) s += A[i * cols + j] * A[i * cols + k];
+            ATA[j * cols + k] = s;
+        }
+        let s = 0;
+        for (let i = 0; i < N; i++) s += A[i * cols + j] * b[i];
+        ATb[j] = s;
+    }
+
+    const aug = Array.from({ length: cols }, (_, j) => {
+        const row = new Float64Array(cols + 1);
+        for (let k = 0; k < cols; k++) row[k] = ATA[j * cols + k];
+        row[cols] = ATb[j];
+        return row;
+    });
+
+    for (let col = 0; col < cols; col++) {
+        let maxVal = Math.abs(aug[col][col]), maxRow = col;
+        for (let r = col + 1; r < cols; r++) {
+            if (Math.abs(aug[r][col]) > maxVal) { maxVal = Math.abs(aug[r][col]); maxRow = r; }
+        }
+        if (maxRow !== col) [aug[col], aug[maxRow]] = [aug[maxRow], aug[col]];
+        if (Math.abs(aug[col][col]) < 1e-12) return null;
+
+        const piv = aug[col][col];
+        for (let k = col; k <= cols; k++) aug[col][k] /= piv;
+        for (let r = 0; r < cols; r++) {
+            if (r === col) continue;
+            const f = aug[r][col];
+            for (let k = col; k <= cols; k++) aug[r][k] -= f * aug[col][k];
+        }
+    }
+
+    return Array.from({ length: cols }, (_, j) => aug[j][cols]);
+}
+
+/**
+ * Compute the combined 2-D RMSE (world units) between samples and
+ * the parametric curve (ax, ay) evaluated at each sample's `t` value.
+ *
+ * @param {{ x:number, y:number, t:number }[]} samples
+ * @param {number[]} ax
+ * @param {number[]} ay
+ * @returns {number}
+ */
+export function computeFitRMSE(samples, ax, ay) {
+    let sum = 0;
+    for (const s of samples) {
+        const ex = evaluatePolynomial(ax, s.t) - s.x;
+        const ey = evaluatePolynomial(ay, s.t) - s.y;
+        sum += ex * ex + ey * ey;
+    }
+    return Math.sqrt(sum / samples.length);
+}
+
+// ─── Step 2.1: Stroke Normalization ──────────────────────────────────────────
+
+/**
+ * Minimum world-space distance between consecutive normalizedPoints.
+ */
+export const MIN_NORMALIZED_DIST = 0.1; // world units
+
+/**
+ * Normalize a completed stroke: produce `stroke.normalizedPoints`, a
+ * cleaned world-space copy of `stroke.points` with near-duplicates removed.
+ *
+ * @param {object} stroke  Mutated: `normalizedPoints` is added.
+ */
+export function normalizeStroke(stroke) {
+    const src = stroke.points;
+    if (!src || src.length === 0) {
+        stroke.normalizedPoints = [];
+        return;
+    }
+
+    const valid = src.filter(p => isFinite(p.x) && isFinite(p.y));
+
+    if (valid.length === 0) {
+        console.warn('[Draw2Function] normalizeStroke: all source points were non-finite — stroke discarded.');
+        stroke.normalizedPoints = [];
+        return;
+    }
+
+    const minD2 = MIN_NORMALIZED_DIST * MIN_NORMALIZED_DIST;
+    const out = [valid[0]];
+
+    for (let i = 1; i < valid.length - 1; i++) {
+        const prev = out[out.length - 1];
+        const dx = valid[i].x - prev.x;
+        const dy = valid[i].y - prev.y;
+        if (dx * dx + dy * dy >= minD2) {
+            out.push(valid[i]);
+        }
+    }
+
+    if (valid.length > 1) {
+        out.push(valid[valid.length - 1]);
+    }
+
+    stroke.normalizedPoints = out;
+}
+
+// ─── Step 2.2: Arc-Length Resampling ─────────────────────────────────────────
+
+export const RESAMPLE_SPACING = 0.25; // world units
+
+/**
+ * Resample a normalised stroke by arc length, producing `stroke.samples`.
+ *
+ * @param {object} stroke  Mutated in-place: `stroke.samples` is set.
+ */
+export function resampleStroke(stroke) {
+    const pts = stroke.normalizedPoints;
+    if (!pts || pts.length < 2) {
+        stroke.samples = pts
+            ? pts.map((p, i) => ({ x: p.x, y: p.y, t: i === 0 ? 0 : 1 }))
+            : [];
+        return;
+    }
+
+    const arcLen = new Float64Array(pts.length);
+    for (let i = 1; i < pts.length; i++) {
+        const dx = pts[i].x - pts[i - 1].x;
+        const dy = pts[i].y - pts[i - 1].y;
+        arcLen[i] = arcLen[i - 1] + Math.sqrt(dx * dx + dy * dy);
+    }
+    const totalLen = arcLen[arcLen.length - 1];
+
+    if (!isFinite(totalLen) || totalLen <= 0) {
+        console.warn('[Draw2Function] resampleStroke: degenerate arc length (' + totalLen + ') — emitting endpoint samples only.');
+        stroke.samples = [
+            { x: pts[0].x, y: pts[0].y, t: 0 },
+            { x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, t: 1 },
+        ];
+        return;
+    }
+
+    const N = Math.max(1, Math.floor(totalLen / RESAMPLE_SPACING));
+    const samples = [];
+
+    let seg = 0;
+    for (let i = 0; i <= N; i++) {
+        const d = Math.min(i * RESAMPLE_SPACING, totalLen);
+
+        while (seg < pts.length - 2 && arcLen[seg + 1] < d) seg++;
+
+        const segStart = arcLen[seg];
+        const segEnd = arcLen[seg + 1];
+        const span = segEnd - segStart;
+
+        let x, y;
+        if (span < 1e-12) {
+            x = pts[seg].x;
+            y = pts[seg].y;
+        } else {
+            const frac = (d - segStart) / span;
+            x = pts[seg].x + frac * (pts[seg + 1].x - pts[seg].x);
+            y = pts[seg].y + frac * (pts[seg + 1].y - pts[seg].y);
+        }
+
+        samples.push({ x, y, t: d / totalLen });
+    }
+
+    samples[0] = { x: pts[0].x, y: pts[0].y, t: 0 };
+    samples[samples.length - 1] = { x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, t: 1 };
+
+    stroke.samples = samples;
+}
+
+// ─── Step 2.3: CSV Exact Sample Builder ──────────────────────────────────────
+
+/**
+ * Build stroke.samples directly from the original CSV points without any
+ * arc-length resampling. Preserves exact CSV coordinates as knots.
+ *
+ * @param {object} stroke — mutated in-place: stroke.samples is set.
+ */
+export function buildCSVSamples(stroke) {
+    const src = stroke.points;
+    const valid = src.filter(p => isFinite(p.x) && isFinite(p.y));
+
+    if (valid.length === 0) {
+        stroke.samples = [];
+        return;
+    }
+    if (valid.length === 1) {
+        stroke.samples = [{ x: valid[0].x, y: valid[0].y, t: 0 }];
+        return;
+    }
+
+    const arcLen = new Float64Array(valid.length);
+    for (let i = 1; i < valid.length; i++) {
+        const dx = valid[i].x - valid[i - 1].x;
+        const dy = valid[i].y - valid[i - 1].y;
+        arcLen[i] = arcLen[i - 1] + Math.sqrt(dx * dx + dy * dy);
+    }
+    const totalLen = arcLen[arcLen.length - 1];
+
+    if (!isFinite(totalLen) || totalLen <= 0) {
+        stroke.samples = valid.map((p, i) => ({
+            x: p.x,
+            y: p.y,
+            t: i / (valid.length - 1),
+        }));
+        stroke.samples[0].t = 0;
+        stroke.samples[stroke.samples.length - 1].t = 1;
+        return;
+    }
+
+    const samples = valid.map((p, i) => ({
+        x: p.x,
+        y: p.y,
+        t: arcLen[i] / totalLen,
+    }));
+
+    samples[0].t = 0;
+    samples[samples.length - 1].t = 1;
+
+    stroke.samples = samples;
+
+    console.log(
+        `[Draw2Function] buildCSVSamples: ${samples.length} exact points` +
+        `  arc length=${totalLen.toFixed(1)} world units`
+    );
+}
+
+// ─── Step 3.1b: Centripetal Catmull-Rom Spline ───────────────────────────────
+
+export const CR_ALPHA = 0.5; // 0 = uniform · 0.5 = centripetal · 1 = chordal
+
+/**
+ * Evaluate one Catmull-Rom segment via the Barry–Goldman nested-lerp algorithm.
+ */
+export function evalCatmullRomSeg(p0, p1, p2, p3, t0, t1, t2, t3, t) {
+    function lp(a, b, ta, tb, tc) {
+        const d = tb - ta;
+        if (Math.abs(d) < 1e-12) return { x: a.x, y: a.y };
+        const f = (tc - ta) / d;
+        return { x: a.x + f * (b.x - a.x), y: a.y + f * (b.y - a.y) };
+    }
+    const A1 = lp(p0, p1, t0, t1, t), A2 = lp(p1, p2, t1, t2, t), A3 = lp(p2, p3, t2, t3, t);
+    const B1 = lp(A1, A2, t0, t2, t), B2 = lp(A2, A3, t1, t3, t);
+    return lp(B1, B2, t1, t2, t);
+}
+
+/**
+ * Fit exact cubic polynomial coefficients from 4 samples at u = 0, 1/3, 2/3, 1.
+ */
+export function cubicCoeffsFrom4Samples(vals) {
+    const us = [0, 1 / 3, 2 / 3, 1];
+    const N = 4, cols = 4;
+    const A = new Float64Array(N * cols);
+    for (let i = 0; i < N; i++) {
+        let up = 1;
+        for (let j = 0; j < cols; j++) { A[i * cols + j] = up; up *= us[i]; }
+    }
+    return solveLeastSquares(A, N, cols, vals) || [0, 0, 0, 0];
+}
+
+/**
+ * Build a centripetal Catmull-Rom spline through the stroke's knots.
+ *
+ * Sets stroke.spline = {
+ *   controlPoints : [{x,y}, …],
+ *   tvals         : number[],
+ *   segments      : [{ tStart, tEnd, ax [4], ay [4] }]
+ * }
+ *
+ * @param {object} stroke  Mutated in-place.
+ */
+export function buildCatmullRomSpline(stroke) {
+    const pts = stroke.isCSV
+        ? stroke.points.filter(p => isFinite(p.x) && isFinite(p.y))
+        : (stroke.normalizedPoints || []);
+
+    if (pts.length === 0) { stroke.spline = null; return; }
+    if (pts.length === 1) {
+        stroke.spline = { controlPoints: pts, tvals: [0], segments: [] };
+        return;
+    }
+
+    // Centripetal parameter values
+    const tvals = new Float64Array(pts.length);
+    for (let i = 1; i < pts.length; i++) {
+        const dx = pts[i].x - pts[i - 1].x, dy = pts[i].y - pts[i - 1].y;
+        tvals[i] = tvals[i - 1] + Math.pow(dx * dx + dy * dy, CR_ALPHA / 2);
+    }
+    const tMax = tvals[pts.length - 1];
+    if (tMax > 1e-12) for (let i = 0; i < pts.length; i++) tvals[i] /= tMax;
+
+    // Phantom endpoints
+    const dt0 = tvals[1] - tvals[0] || 0.01;
+    const dtN = tvals[pts.length - 1] - tvals[pts.length - 2] || 0.01;
+    const ep0 = { x: 2 * pts[0].x - pts[1].x, y: 2 * pts[0].y - pts[1].y };
+    const epN = { x: 2 * pts[pts.length - 1].x - pts[pts.length - 2].x, y: 2 * pts[pts.length - 1].y - pts[pts.length - 2].y };
+
+    const extPts = [ep0, ...pts, epN];
+    const extT = [tvals[0] - dt0, ...Array.from(tvals), tvals[pts.length - 1] + dtN];
+
+    const US = [0, 1 / 3, 2 / 3, 1];
+    const segments = [];
+
+    for (let i = 1; i < extPts.length - 2; i++) {
+        const p0 = extPts[i - 1], p1 = extPts[i], p2 = extPts[i + 1], p3 = extPts[i + 2];
+        const t0 = extT[i - 1], t1 = extT[i], t2 = extT[i + 1], t3 = extT[i + 2];
+        const span = t2 - t1;
+        if (span < 1e-12) continue;
+
+        const xs = US.map(u => evalCatmullRomSeg(p0, p1, p2, p3, t0, t1, t2, t3, t1 + u * span).x);
+        const ys = US.map(u => evalCatmullRomSeg(p0, p1, p2, p3, t0, t1, t2, t3, t1 + u * span).y);
+
+        segments.push({
+            tStart: t1, tEnd: t2,
+            ax: cubicCoeffsFrom4Samples(xs),
+            ay: cubicCoeffsFrom4Samples(ys),
+        });
+    }
+
+    stroke.spline = { controlPoints: pts, tvals: Array.from(tvals), segments };
+    console.log(
+        `[Draw2Function] Catmull-Rom (${stroke.isCSV ? 'CSV' : 'drawn'}):` +
+        ` ${pts.length} knots → ${segments.length} cubic segments`
+    );
+}
+
+/**
+ * Sample ~80 evenly-spaced world points from a stroke's spline.
+ * Falls back to stroke.points if no spline exists.
+ *
+ * @param {object} stroke
+ * @returns {{x:number, y:number}[]}
+ */
+export function getWorldPoints(stroke) {
+    if (stroke.snapped && stroke.snappedPoints && stroke.snappedPoints.length > 0) {
+        return stroke.snappedPoints.filter(p => isFinite(p.x) && isFinite(p.y));
+    }
+
+    const TARGET = 80;
+    const spline = stroke.spline;
+
+    if (!spline || spline.segments.length === 0) {
+        return stroke.points.filter(p => isFinite(p.x) && isFinite(p.y));
+    }
+
+    const pts = [];
+    const totalSegs = spline.segments.length;
+    const stepsPerSeg = Math.max(4, Math.ceil(TARGET / totalSegs));
+
+    for (const seg of spline.segments) {
+        for (let i = 0; i <= stepsPerSeg; i++) {
+            const u = i / stepsPerSeg;
+            pts.push({
+                x: evaluatePolynomial(seg.ax, u),
+                y: evaluatePolynomial(seg.ay, u),
+            });
+        }
+    }
+    return pts;
+}
+
+/**
+ * Verify the interpolation invariant for a CSV stroke.
+ * Logs errors for any knot where spline(t_i) deviates from knot_i by > 1e-4.
+ *
+ * @param {object} stroke  A CSV stroke with stroke.spline already built.
+ */
+export function assertSplineInterpolates(stroke) {
+    const spline = stroke.spline;
+    if (!spline || spline.segments.length === 0) {
+        console.warn('[Draw2Function] assertSplineInterpolates: no spline segments — skipping check.');
+        return;
+    }
+
+    const knots = spline.controlPoints;
+    const tvals = spline.tvals;
+    const TOL = 1e-4;
+    let failures = 0;
+
+    for (let i = 0; i < knots.length; i++) {
+        const t = tvals[i];
+
+        let seg = spline.segments.find(s => t >= s.tStart - 1e-9 && t <= s.tEnd + 1e-9);
+        if (!seg) {
+            seg = t < 0.5 ? spline.segments[0] : spline.segments[spline.segments.length - 1];
+        }
+        if (!seg) continue;
+
+        const span = seg.tEnd - seg.tStart;
+        const u = span > 1e-12 ? (t - seg.tStart) / span : 0;
+
+        const cx = evaluatePolynomial(seg.ax, Math.max(0, Math.min(1, u)));
+        const cy = evaluatePolynomial(seg.ay, Math.max(0, Math.min(1, u)));
+
+        const err = Math.hypot(cx - knots[i].x, cy - knots[i].y);
+
+        if (err > TOL) {
+            console.error(
+                `[Draw2Function] INTERPOLATION INVARIANT VIOLATED at knot ${i}` +
+                ` (t=${t.toFixed(4)}):` +
+                ` expected (${knots[i].x.toFixed(5)}, ${knots[i].y.toFixed(5)})` +
+                ` got (${cx.toFixed(5)}, ${cy.toFixed(5)})` +
+                ` err=${err.toExponential(3)}`
+            );
+            failures++;
+        }
+    }
+
+    if (failures === 0) {
+        console.log(
+            `[Draw2Function] assertSplineInterpolates: ✓ all ${knots.length} knots satisfied` +
+            ` (tol=${TOL}) — CSV rendering uses interpolation, never regression.`
+        );
+    } else {
+        console.error(
+            `[Draw2Function] assertSplineInterpolates: ${failures}/${knots.length} knots FAILED.`
+        );
+    }
+}
+
+// ─── Step 3.3: Curve Classification ──────────────────────────────────────────
+
+export const CLOSED_LOOP_DIST = 1.0;
+export const MIN_POINTS_LOOP = 10;
+export const MAX_DX_SIGN_CHANGES = 1;
+
+/**
+ * Classify a stroke as 'closed', 'function', or 'parametric'.
+ * Sets stroke.curveType.
+ *
+ * @param {object} stroke  Mutated in-place.
+ */
+export function classifyCurve(stroke) {
+    const samples = stroke.samples;
+    if (!samples || samples.length < 3) {
+        stroke.curveType = 'parametric';
+        return;
+    }
+
+    const p0 = samples[0];
+    const pN = samples[samples.length - 1];
+    const endDist = Math.hypot(pN.x - p0.x, pN.y - p0.y);
+
+    if (endDist < CLOSED_LOOP_DIST) {
+        stroke.curveType = 'closed';
+        return;
+    }
+
+    let lastSign = 0;
+    let signChanges = 0;
+
+    for (let i = 1; i < samples.length; i++) {
+        const dx = samples[i].x - samples[i - 1].x;
+        const sign = Math.sign(dx);
+        if (sign !== 0 && lastSign !== 0 && sign !== lastSign) {
+            signChanges++;
+            if (signChanges > MAX_DX_SIGN_CHANGES) break;
+        }
+        if (sign !== 0) lastSign = sign;
+    }
+
+    stroke.curveType = signChanges <= MAX_DX_SIGN_CHANGES ? 'function' : 'parametric';
+}
+
+// ─── Deprecated: Parametric Polynomial Fitting ───────────────────────────────
+
+export const POLY_MAX_DEGREE_DRAWN = 3;
+export const POLY_MAX_DEGREE_CSV = 6;
+export const RMSE_THRESHOLD_DRAWN = 0.15;
+export const RMSE_THRESHOLD_CSV = 0.005;
+
+/**
+ * DEPRECATED — DO NOT USE FOR CSV STROKES.
+ * Global least-squares polynomial regression (not interpolation).
+ * Retained for potential use on hand-drawn strokes only.
+ */
+export function fitParametricPolynomial(stroke) {
+    const samples = stroke.samples;
+    const zeroCols = (d) => new Array(d + 1).fill(0);
+
+    if (!samples || samples.length < 2) {
+        stroke.parametricFit = { degree: 1, ax: zeroCols(1), ay: zeroCols(1), rmse: Infinity };
+        return;
+    }
+
+    const isCSV = !!stroke.isCSV;
+    const maxDegree = isCSV ? POLY_MAX_DEGREE_CSV : POLY_MAX_DEGREE_DRAWN;
+    const threshold = isCSV ? RMSE_THRESHOLD_CSV : RMSE_THRESHOLD_DRAWN;
+    const maxFeasible = Math.min(maxDegree, samples.length - 1);
+
+    let bestFit = null;
+
+    for (let degree = 1; degree <= maxFeasible; degree++) {
+        const cols = degree + 1;
+        const { A, N } = buildDesignMatrix(samples, degree);
+        const xVals = samples.map(s => s.x);
+        const yVals = samples.map(s => s.y);
+
+        const ax = solveLeastSquares(A, N, cols, xVals);
+        const ay = solveLeastSquares(A, N, cols, yVals);
+        if (!ax || !ay) continue;
+
+        const rmse = computeFitRMSE(samples, ax, ay);
+        bestFit = { degree, ax, ay, rmse };
+        if (isFinite(rmse) && rmse <= threshold) break;
+    }
+
+    if (!bestFit) {
+        stroke.parametricFit = { degree: 1, ax: zeroCols(1), ay: zeroCols(1), rmse: Infinity };
+        console.warn('[Draw2Function] fitParametricPolynomial: solver returned null for all degrees.');
+        return;
+    }
+
+    stroke.parametricFit = bestFit;
+
+    const tag = isCSV ? 'CSV' : 'drawn';
+    console.log(
+        `[Draw2Function] fit (${tag}): degree=${bestFit.degree}` +
+        `  rmse=${bestFit.rmse.toFixed(6)} world units`
+    );
+}
+
+// ─── Step 3.2: Equation String Formatting ────────────────────────────────────
+
+export const COEFF_EPSILON = 0.0005;
+export const COEFF_DECIMALS = 1;
+export const SUPERSCRIPTS = ['', '', '\u00b2', '\u00b3', '\u2074', '\u2075', '\u2076', '\u2077', '\u2078'];
+
+/**
+ * Format a number for explicit equation display: up to 1 decimal, no trailing zeros.
+ */
+export function fmtN(v) {
+    if (Math.abs(v) < 0.001) return '0';
+    return parseFloat(v.toFixed(1)).toString();
+}
+
+/**
+ * Convert a rendered equation string back to a typable form.
+ * Reverses unicode substitutions (·, −, ², ³, etc.).
+ */
+export function eqToTypable(eq, orientation) {
+    if (!eq) return '';
+    const indep = orientation === 'yx' ? 'y' : 'x';
+    return eq
+        .replace(/\u00b7/g, '*')
+        .replace(/\u2212/g, '-')
+        .replace(/\u00b2/g, '^2')
+        .replace(/\u00b3/g, '^3')
+        .replace(/\u2074/g, '^4')
+        .replace(/\u2075/g, '^5')
+        .replace(/\u2076/g, '^6')
+        .replace(/\*t/g, '*' + indep)
+        .replace(/\bt\b/g, indep)
+        .replace(/x\(u\)|y\(u\)/g, '')
+        .trim();
+}
+
+/**
+ * Convert a parametric coefficient array into a readable polynomial string.
+ * e.g. [1.5, -0.3, 0, 0.12] → "1.5 - 0.3·t + 0.12·t³"
+ */
+export function formatPolynomial(varName, coeffs) {
+    const terms = [];
+
+    for (let i = 0; i < coeffs.length; i++) {
+        const c = coeffs[i];
+        if (Math.abs(c) < COEFF_EPSILON) continue;
+
+        const absC = Math.abs(c);
+        const sign = c < 0 ? '-' : '+';
+        const numStr = parseFloat(absC.toFixed(COEFF_DECIMALS)).toString();
+
+        let term;
+        if (i === 0) {
+            term = numStr;
+        } else if (i === 1) {
+            term = numStr + '\u00b7t';
+        } else {
+            term = numStr + '\u00b7t' + (SUPERSCRIPTS[i] || ('^' + i));
+        }
+        terms.push({ sign, term, isFirst: terms.length === 0 });
+    }
+
+    if (terms.length === 0) return varName + ' = 0';
+
+    let out = varName + ' = ';
+    terms.forEach(({ sign, term, isFirst }) => {
+        if (isFirst) {
+            out += (sign === '-' ? '-' : '') + term;
+        } else {
+            out += ' ' + sign + ' ' + term;
+        }
+    });
+    return out;
+}
+
+/**
+ * Generate human-readable equation strings from stroke.spline.
+ * Sets stroke.equationStrings = { explicit, x, y, note }.
+ */
+export function generateEquationStrings(stroke) {
+    if (stroke.explicitForm) {
+        const spline = stroke.spline;
+        let note = '';
+        if (spline && spline.segments.length > 0) {
+            const midIdx = Math.floor(spline.segments.length / 2);
+            const seg = spline.segments[midIdx];
+            const ayFlipped = seg.ay.map(c => -c);
+            note = formatPolynomial('x(t)', seg.ax) + '\n' + formatPolynomial('y(t)', ayFlipped);
+        }
+        stroke.equationStrings = { explicit: stroke.explicitForm.eq, x: null, y: null, note };
+        return;
+    }
+
+    const spline = stroke.spline;
+    if (!spline || spline.segments.length === 0) {
+        stroke.equationStrings = null;
+        return;
+    }
+
+    const midIdx = Math.floor(spline.segments.length / 2);
+    const seg = spline.segments[midIdx];
+    const ayFlipped = seg.ay.map(c => -c);
+
+    const note = spline.segments.length === 1
+        ? 'u \u2208 [0, 1]'
+        : `seg ${midIdx + 1}\u202f/\u202f${spline.segments.length}  \u00b7  u \u2208 [0, 1]`;
+
+    stroke.equationStrings = {
+        x: formatPolynomial('x(u)', seg.ax),
+        y: formatPolynomial('y(u)', ayFlipped),
+        note,
+    };
+}
+
+// ─── Step 3.2 / B–D: Explicit Form Recognition ───────────────────────────────
+
+/**
+ * Attempt to classify a stroke into a named explicit mathematical form.
+ * Sets stroke.explicitForm = { type, eq, rmse } or null.
+ *
+ * Recognition order: horizontal → vertical → line → circle/ellipse → polynomial
+ *
+ * @param {object} stroke
+ */
+export function recognizeExplicitForm(stroke) {
+    stroke.explicitForm = null;
+
+    const pts = getWorldPoints(stroke);
+    if (pts.length < 3) return;
+
+    // ── Step B: Line detection ────────────────────────────────────────────────
+    {
+        const n = pts.length;
+        let sumX = 0, sumY = 0, sumXX = 0, sumXY = 0;
+        for (const p of pts) { sumX += p.x; sumY += p.y; sumXX += p.x * p.x; sumXY += p.x * p.y; }
+        const denom = n * sumXX - sumX * sumX;
+
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+        const yMin = Math.min(...pts.map(p => p.y));
+        const yMax = Math.max(...pts.map(p => p.y));
+        const xRange = xMax - xMin;
+        const yRange = yMax - yMin;
+
+        if (xRange < 0.15 * yRange) {
+            const c = pts.reduce((s, p) => s + p.x, 0) / n;
+            const rmse = Math.sqrt(pts.reduce((s, p) => s + (p.x - c) ** 2, 0) / n);
+            if (rmse < 0.15) {
+                stroke.explicitForm = { type: 'vertical', eq: `x = ${fmtN(c)}`, rmse };
+                return;
+            }
+        }
+
+        if (Math.abs(denom) > 1e-10) {
+            const m = (n * sumXY - sumX * sumY) / denom;
+            const b = (sumY - m * sumX) / n;
+            const rmse = Math.sqrt(pts.reduce((s, p) => s + (p.y - (m * p.x + b)) ** 2, 0) / n);
+
+            if (rmse < 0.15) {
+                if (Math.abs(m) < 0.05) {
+                    const c = sumY / n;
+                    stroke.explicitForm = { type: 'horizontal', eq: `y = ${fmtN(-c)}`, rmse };
+                    return;
+                }
+                const mDisp = -m;
+                const bDisp = -b;
+                let eq = `y = ${fmtN(mDisp)}\u00b7x`;
+                if (Math.abs(bDisp) >= 0.001) eq += ` ${bDisp >= 0 ? '+' : '\u2212'} ${fmtN(Math.abs(bDisp))}`;
+                stroke.explicitForm = { type: 'line', eq, rmse };
+                return;
+            }
+        }
+    }
+
+    // ── Step C: Circle & Ellipse detection ───────────────────────────────────
+    if (stroke.curveType === 'closed') {
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+        const yMin = Math.min(...pts.map(p => p.y));
+        const yMax = Math.max(...pts.map(p => p.y));
+
+        const h = (xMin + xMax) / 2;
+        const k = (yMin + yMax) / 2;
+        const a = (xMax - xMin) / 2;
+        const b = (yMax - yMin) / 2;
+
+        if (a > 0.1 && b > 0.1) {
+            const rmse = Math.sqrt(
+                pts.reduce((s, p) => {
+                    const ex = (p.x - h) / a;
+                    const ey = (p.y - k) / b;
+                    return s + (ex * ex + ey * ey - 1) ** 2;
+                }, 0) / pts.length
+            );
+
+            if (rmse < 0.12) {
+                const hD = fmtN(h);
+                const kD = fmtN(-k);
+
+                if (Math.abs(a - b) / Math.max(a, b) < 0.15) {
+                    const r = fmtN((a + b) / 2);
+                    const hPart = h >= 0 ? `(x \u2212 ${hD})` : `(x + ${fmtN(Math.abs(h))})`;
+                    const kPart = parseFloat(kD) >= 0 ? `(y \u2212 ${kD})` : `(y + ${fmtN(Math.abs(parseFloat(kD)))})`;
+                    stroke.explicitForm = {
+                        type: 'circle',
+                        eq: `${hPart}\u00b2 + ${kPart}\u00b2 = ${fmtN((a + b) ** 2 / 4)}`,
+                        rmse,
+                    };
+                } else {
+                    const aD = fmtN(a);
+                    const bD = fmtN(b);
+                    const hPart = h >= 0 ? `(x \u2212 ${hD})` : `(x + ${fmtN(Math.abs(h))})`;
+                    const kPart = parseFloat(kD) >= 0 ? `(y \u2212 ${kD})` : `(y + ${fmtN(Math.abs(parseFloat(kD)))})`;
+                    stroke.explicitForm = {
+                        type: 'ellipse',
+                        eq: `${hPart}\u00b2/${fmtN(a * a)} + ${kPart}\u00b2/${fmtN(b * b)} = 1`,
+                        rmse,
+                    };
+                }
+                return;
+            }
+        }
+    }
+
+    // ── Step D: Polynomial explicit fit ──────────────────────────────────────
+    if (stroke.curveType === 'function' || stroke.curveType === 'parametric') {
+        const POLY_THRESHOLD = 0.12;
+
+        function tryPolyFit(orientation) {
+            const independent = pts.map(p => orientation === 'xy' ? p.x : p.y);
+            const dependent = pts.map(p => orientation === 'xy' ? p.y : p.x);
+            const n = pts.length;
+            let bestFit = null;
+
+            for (let deg = 1; deg <= 3; deg++) {
+                const cols = deg + 1;
+                const A = new Float64Array(n * cols);
+                for (let i = 0; i < n; i++) {
+                    let v = 1;
+                    for (let j = 0; j < cols; j++) { A[i * cols + j] = v; v *= independent[i]; }
+                }
+                const coeffs = solveLeastSquares(A, n, cols, dependent);
+                if (!coeffs) continue;
+
+                const rmse = Math.sqrt(
+                    dependent.reduce((s, d, i) => {
+                        const pred = evaluatePolynomial(coeffs, independent[i]);
+                        return s + (pred - d) ** 2;
+                    }, 0) / n
+                );
+
+                bestFit = { deg, coeffs, rmse };
+                if (rmse <= POLY_THRESHOLD) break;
+            }
+            return bestFit;
+        }
+
+        const fitXY = tryPolyFit('xy');
+        const fitYX = tryPolyFit('yx');
+
+        const fit = (!fitYX || fitXY.rmse <= fitYX.rmse)
+            ? { ...fitXY, orientation: 'xy' }
+            : { ...fitYX, orientation: 'yx' };
+
+        if (fit && fit.rmse <= POLY_THRESHOLD) {
+            const coeffs = fit.coeffs;
+            const deg = fit.deg;
+            const SUP = ['', '', '\u00b2', '\u00b3'];
+
+            function buildPolyEq(depVar, indepVar, cs, negateCoeffs, negateInput) {
+                const display = cs.map((c, i) => negateCoeffs ? -c : c).map((c, i) => {
+                    return (negateInput && i % 2 === 1) ? -c : c;
+                });
+
+                const terms = [];
+                for (let i = deg; i >= 0; i--) {
+                    const c = display[i];
+                    if (Math.abs(c) < 0.001 && i > 0) continue;
+                    const abs = Math.abs(c);
+                    const sign = c < 0 ? '\u2212' : '+';
+                    const num = fmtN(abs);
+                    let term;
+                    if (i === 0) term = num;
+                    else if (i === 1) term = `${num}\u00b7${indepVar}`;
+                    else term = `${num}\u00b7${indepVar}${SUP[i]}`;
+                    terms.push({ sign, term, first: terms.length === 0 });
+                }
+
+                let eq = `${depVar} = `;
+                terms.forEach(({ sign, term, first }) => {
+                    eq += first ? (sign === '\u2212' ? '\u2212' : '') + term : ` ${sign} ${term}`;
+                });
+                return eq;
+            }
+
+            let eq, type;
+            if (fit.orientation === 'xy') {
+                const typeNames = ['line', 'parabola', 'cubic'];
+                type = typeNames[deg - 1];
+                eq = buildPolyEq('y', 'x', coeffs, true, false);
+            } else {
+                const typeNames = ['line', 'parabola-x', 'cubic-x'];
+                type = typeNames[deg - 1];
+                eq = buildPolyEq('x', 'y', coeffs, false, true);
+            }
+
+            if (deg > 1 || !stroke.explicitForm) {
+                stroke.explicitForm = { type, eq, rmse: fit.rmse };
+                return;
+            }
+        }
+    }
+}
+
+// ─── Step 4.3: Snapped Point Generation ──────────────────────────────────────
+
+/**
+ * Re-fit a polynomial in world space (no display negation).
+ * Returns raw coefficients for use in buildSnappedPoints.
+ */
+export function refitPoly(pts, orientation, deg) {
+    const independent = pts.map(p => orientation === 'xy' ? p.x : p.y);
+    const dependent = pts.map(p => orientation === 'xy' ? p.y : p.x);
+    const n = pts.length;
+    const cols = deg + 1;
+    const A = new Float64Array(n * cols);
+    for (let i = 0; i < n; i++) {
+        let v = 1;
+        for (let j = 0; j < cols; j++) { A[i * cols + j] = v; v *= independent[i]; }
+    }
+    return solveLeastSquares(A, n, cols, dependent);
+}
+
+/**
+ * Given a stroke with explicitForm, generate stroke.snappedPoints —
+ * a clean array of {x, y} world-space points sampled from the exact
+ * mathematical curve. Sets stroke.snapped = true.
+ *
+ * @param {object} stroke
+ */
+export function buildSnappedPoints(stroke) {
+    if (!stroke.explicitForm) return;
+
+    const pts = getWorldPoints(stroke);
+    if (!pts || pts.length < 2) return;
+
+    const SAMPLES = 200;
+    const type = stroke.explicitForm.type;
+    const snapped = [];
+
+    if (type === 'horizontal') {
+        const c = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+        for (let i = 0; i <= SAMPLES; i++) {
+            const x = xMin + (i / SAMPLES) * (xMax - xMin);
+            snapped.push({ x, y: c });
+        }
+
+    } else if (type === 'vertical') {
+        const c = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+        const yMin = Math.min(...pts.map(p => p.y));
+        const yMax = Math.max(...pts.map(p => p.y));
+        for (let i = 0; i <= SAMPLES; i++) {
+            const y = yMin + (i / SAMPLES) * (yMax - yMin);
+            snapped.push({ x: c, y });
+        }
+
+    } else if (type === 'line' || type === 'parabola' || type === 'cubic') {
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+        const deg = type === 'line' ? 1 : type === 'parabola' ? 2 : 3;
+        const coeffs = refitPoly(pts, 'xy', deg);
+        if (!coeffs) return;
+        for (let i = 0; i <= SAMPLES; i++) {
+            const x = xMin + (i / SAMPLES) * (xMax - xMin);
+            snapped.push({ x, y: evaluatePolynomial(coeffs, x) });
+        }
+
+    } else if (type === 'parabola-x' || type === 'cubic-x') {
+        const yMin = Math.min(...pts.map(p => p.y));
+        const yMax = Math.max(...pts.map(p => p.y));
+        const deg = type === 'parabola-x' ? 2 : 3;
+        const coeffs = refitPoly(pts, 'yx', deg);
+        if (!coeffs) return;
+        for (let i = 0; i <= SAMPLES; i++) {
+            const y = yMin + (i / SAMPLES) * (yMax - yMin);
+            snapped.push({ x: evaluatePolynomial(coeffs, y), y });
+        }
+
+    } else if (type === 'circle' || type === 'ellipse') {
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+        const yMin = Math.min(...pts.map(p => p.y));
+        const yMax = Math.max(...pts.map(p => p.y));
+        const h = (xMin + xMax) / 2;
+        const k = (yMin + yMax) / 2;
+        const a = (xMax - xMin) / 2;
+        const b = (yMax - yMin) / 2;
+        for (let i = 0; i <= SAMPLES; i++) {
+            const angle = (i / SAMPLES) * Math.PI * 2;
+            snapped.push({ x: h + a * Math.cos(angle), y: k + b * Math.sin(angle) });
+        }
+    }
+
+    if (snapped.length > 0) {
+        stroke.snappedPoints = snapped;
+        stroke.snapped = true;
+    }
+}
+
+// ─── Key Points ───────────────────────────────────────────────────────────────
+
+/**
+ * Compute key mathematical points for a recognized stroke.
+ * Returns an array of { x, y, label } in world space.
+ * Caller must supply viewport bounds (cssW, cssH) and worldToScreen for filtering.
+ *
+ * @param {object} stroke
+ * @param {function} worldToScreen  (wx, wy) → { x, y }
+ * @param {number}   W              canvas CSS width
+ * @param {number}   H              canvas CSS height
+ * @returns {{ x:number, y:number, label:string }[]}
+ */
+export function computeKeyPoints(stroke, worldToScreen, W, H) {
+    if (!stroke.explicitForm || !stroke.snapped) return [];
+
+    const type = stroke.explicitForm.type;
+    const pts = getWorldPoints(stroke);
+    if (!pts || pts.length < 2) return [];
+
+    function inViewport(wx, wy) {
+        const s = worldToScreen(wx, wy);
+        return s.x >= 0 && s.x <= W && s.y >= 0 && s.y <= H;
+    }
+
+    const results = [];
+
+    function findXIntercepts(coeffsXY) {
+        const deg = coeffsXY.length - 1;
+        const xMinD = Math.min(...pts.map(p => p.x));
+        const xMaxD = Math.max(...pts.map(p => p.x));
+
+        if (deg === 1) {
+            const x = -coeffsXY[0] / coeffsXY[1];
+            if (isFinite(x) && x >= xMinD && x <= xMaxD) {
+                results.push({ x, y: 0, label: 'x-intercept' });
+            }
+        } else if (deg === 2) {
+            const [a0, a1, a2] = coeffsXY;
+            const disc = a1 * a1 - 4 * a2 * a0;
+            if (disc >= 0) {
+                const sq = Math.sqrt(disc);
+                [(-a1 + sq) / (2 * a2), (-a1 - sq) / (2 * a2)].forEach(x => {
+                    if (isFinite(x) && x >= xMinD && x <= xMaxD) {
+                        results.push({ x, y: 0, label: 'x-intercept' });
+                    }
+                });
+            }
+        } else {
+            const xMin = Math.min(...pts.map(p => p.x));
+            const xMax = Math.max(...pts.map(p => p.x));
+            const STEPS = 500;
+            let prevY = evaluatePolynomial(coeffsXY, xMin);
+            for (let i = 1; i <= STEPS; i++) {
+                const x = xMin + (i / STEPS) * (xMax - xMin);
+                const y = evaluatePolynomial(coeffsXY, x);
+                if (isFinite(prevY) && isFinite(y) && Math.sign(prevY) !== Math.sign(y)) {
+                    let lo = x - (xMax - xMin) / STEPS, hi = x;
+                    for (let j = 0; j < 30; j++) {
+                        const mid = (lo + hi) / 2;
+                        const midY = evaluatePolynomial(coeffsXY, mid);
+                        if (Math.sign(midY) === Math.sign(prevY)) lo = mid; else hi = mid;
+                    }
+                    const xRoot = (lo + hi) / 2;
+                    if (xRoot >= xMin && xRoot <= xMax) {
+                        results.push({ x: xRoot, y: 0, label: 'x-intercept' });
+                    }
+                }
+                prevY = y;
+            }
+        }
+    }
+
+    function addYIntercept(coeffsXY) {
+        const worldY = coeffsXY[0];
+        if (isFinite(worldY)) results.push({ x: 0, y: worldY, label: 'y-intercept' });
+    }
+
+    function findExtrema(coeffsXY) {
+        const deg = coeffsXY.length - 1;
+        if (deg < 2) return;
+        const deriv = coeffsXY.slice(1).map((c, i) => c * (i + 1));
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+
+        if (deriv.length === 2) {
+            const x = -deriv[0] / deriv[1];
+            if (isFinite(x) && x >= xMin - 0.5 && x <= xMax + 0.5) {
+                const y = evaluatePolynomial(coeffsXY, x);
+                if (isFinite(y)) {
+                    const label = deriv[1] > 0 ? 'maximum' : 'minimum';
+                    results.push({ x, y, label });
+                }
+            }
+        } else {
+            const STEPS = 500;
+            let prevD = evaluatePolynomial(deriv, xMin);
+            for (let i = 1; i <= STEPS; i++) {
+                const x = xMin + (i / STEPS) * (xMax - xMin);
+                const d = evaluatePolynomial(deriv, x);
+                if (isFinite(prevD) && isFinite(d) && Math.sign(prevD) !== Math.sign(d)) {
+                    let lo = x - (xMax - xMin) / STEPS, hi = x;
+                    for (let j = 0; j < 30; j++) {
+                        const mid = (lo + hi) / 2;
+                        const midD = evaluatePolynomial(deriv, mid);
+                        if (Math.sign(midD) === Math.sign(prevD)) lo = mid; else hi = mid;
+                    }
+                    const xStar = (lo + hi) / 2;
+                    const yStar = evaluatePolynomial(coeffsXY, xStar);
+                    if (isFinite(yStar)) {
+                        const secondDeriv = deriv.slice(1).map((c, i) => c * (i + 1));
+                        const d2 = evaluatePolynomial(secondDeriv, xStar);
+                        const label = d2 > 0 ? 'maximum' : 'minimum';
+                        results.push({ x: xStar, y: yStar, label });
+                    }
+                }
+                prevD = d;
+            }
+        }
+    }
+
+    if (type === 'horizontal') {
+        const worldY = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+        if (xMin <= 0 && xMax >= 0) results.push({ x: 0, y: worldY, label: 'y-intercept' });
+        if (Math.abs(worldY) < 0.05 && xMin <= 0 && xMax >= 0) results.push({ x: 0, y: 0, label: 'x-intercept' });
+
+    } else if (type === 'vertical') {
+        const worldX = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+        const yMin = Math.min(...pts.map(p => p.y));
+        const yMax = Math.max(...pts.map(p => p.y));
+        if (yMin <= 0 && yMax >= 0) results.push({ x: worldX, y: 0, label: 'x-intercept' });
+        if (Math.abs(worldX) < 0.05 && yMin <= 0 && yMax >= 0) results.push({ x: 0, y: 0, label: 'y-intercept' });
+
+    } else if (type === 'line' || type === 'parabola' || type === 'cubic') {
+        const deg = type === 'line' ? 1 : type === 'parabola' ? 2 : 3;
+        const coeffs = refitPoly(pts, 'xy', deg);
+        if (!coeffs) return [];
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+        const yMin = Math.min(...pts.map(p => p.y));
+        const yMax = Math.max(...pts.map(p => p.y));
+        if (yMin <= 0 && yMax >= 0) findXIntercepts(coeffs);
+        if (xMin <= 0 && xMax >= 0) addYIntercept(coeffs);
+        if (deg >= 2) findExtrema(coeffs);
+
+    } else if (type === 'parabola-x' || type === 'cubic-x') {
+        const deg = type === 'parabola-x' ? 2 : 3;
+        const coeffs = refitPoly(pts, 'yx', deg);
+        if (!coeffs) return [];
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+        const yMin = Math.min(...pts.map(p => p.y));
+        const yMax = Math.max(...pts.map(p => p.y));
+
+        if (yMin <= 0 && yMax >= 0) {
+            const x = evaluatePolynomial(coeffs, 0);
+            if (isFinite(x) && x >= xMin - 0.5 && x <= xMax + 0.5) {
+                results.push({ x, y: 0, label: 'x-intercept' });
+            }
+        }
+        if (xMin <= 0 && xMax >= 0) {
+            const STEPS = 500;
+            let prevVal = evaluatePolynomial(coeffs, yMin);
+            for (let i = 1; i <= STEPS; i++) {
+                const y = yMin + (i / STEPS) * (yMax - yMin);
+                const val = evaluatePolynomial(coeffs, y);
+                if (isFinite(prevVal) && isFinite(val) && Math.sign(prevVal) !== Math.sign(val)) {
+                    let lo = y - (yMax - yMin) / STEPS, hi = y;
+                    for (let j = 0; j < 30; j++) {
+                        const mid = (lo + hi) / 2;
+                        const midVal = evaluatePolynomial(coeffs, mid);
+                        if (Math.sign(midVal) === Math.sign(prevVal)) lo = mid; else hi = mid;
+                    }
+                    const yStar = (lo + hi) / 2;
+                    if (isFinite(yStar)) results.push({ x: 0, y: yStar, label: 'y-intercept' });
+                }
+                prevVal = val;
+            }
+        }
+        if (deg >= 2) {
+            const deriv = coeffs.slice(1).map((c, i) => c * (i + 1));
+            const STEPS = 500;
+            let prevD = evaluatePolynomial(deriv, yMin);
+            for (let i = 1; i <= STEPS; i++) {
+                const y = yMin + (i / STEPS) * (yMax - yMin);
+                const d = evaluatePolynomial(deriv, y);
+                if (isFinite(prevD) && isFinite(d) && Math.sign(prevD) !== Math.sign(d)) {
+                    let lo = y - (yMax - yMin) / STEPS, hi = y;
+                    for (let j = 0; j < 30; j++) {
+                        const mid = (lo + hi) / 2;
+                        const midD = evaluatePolynomial(deriv, mid);
+                        if (Math.sign(midD) === Math.sign(prevD)) lo = mid; else hi = mid;
+                    }
+                    const yStar = (lo + hi) / 2;
+                    const xStar = evaluatePolynomial(coeffs, yStar);
+                    if (isFinite(xStar)) results.push({ x: xStar, y: yStar, label: 'vertex' });
+                }
+                prevD = d;
+            }
+        }
+
+    } else if (type === 'circle' || type === 'ellipse') {
+        const xMin = Math.min(...pts.map(p => p.x));
+        const xMax = Math.max(...pts.map(p => p.x));
+        const yMin = Math.min(...pts.map(p => p.y));
+        const yMax = Math.max(...pts.map(p => p.y));
+        const h = (xMin + xMax) / 2;
+        const k = (yMin + yMax) / 2;
+        const a = (xMax - xMin) / 2;
+        const b = (yMax - yMin) / 2;
+        results.push({ x: h - a, y: k, label: 'leftmost' });
+        results.push({ x: h + a, y: k, label: 'rightmost' });
+        results.push({ x: h, y: k - b, label: 'topmost' });
+        results.push({ x: h, y: k + b, label: 'bottommost' });
+        results.push({ x: h, y: k, label: 'center' });
+        const discX = 1 - ((0 - k) / b) ** 2;
+        if (discX >= 0) {
+            const dx = a * Math.sqrt(discX);
+            results.push({ x: h - dx, y: 0, label: 'x-intercept' });
+            results.push({ x: h + dx, y: 0, label: 'x-intercept' });
+        }
+        const discY = 1 - ((0 - h) / a) ** 2;
+        if (discY >= 0) {
+            const dy = b * Math.sqrt(discY);
+            results.push({ x: 0, y: k - dy, label: 'y-intercept' });
+            results.push({ x: 0, y: k + dy, label: 'y-intercept' });
+        }
+
+    } else if (type === 'plotted') {
+        const snPts = stroke.snappedPoints;
+        if (snPts && snPts.length > 1) {
+            let prevY = snPts[0].y;
+            for (let i = 1; i < snPts.length; i++) {
+                const cy = snPts[i].y;
+                if (isFinite(prevY) && isFinite(cy) && Math.sign(prevY) !== Math.sign(cy)) {
+                    const frac = Math.abs(prevY) / (Math.abs(prevY) + Math.abs(cy));
+                    const xi = snPts[i - 1].x + frac * (snPts[i].x - snPts[i - 1].x);
+                    results.push({ x: xi, y: 0, label: 'x-intercept' });
+                }
+                prevY = cy;
+            }
+            let prevX = snPts[0].x;
+            for (let i = 1; i < snPts.length; i++) {
+                const cx = snPts[i].x;
+                if (isFinite(prevX) && isFinite(cx) && Math.sign(prevX) !== Math.sign(cx)) {
+                    const frac = Math.abs(prevX) / (Math.abs(prevX) + Math.abs(cx));
+                    const yi = snPts[i - 1].y + frac * (snPts[i].y - snPts[i - 1].y);
+                    results.push({ x: 0, y: yi, label: 'y-intercept' });
+                }
+                prevX = cx;
+            }
+            for (let i = 1; i < snPts.length - 1; i++) {
+                const dxPrev = snPts[i].x - snPts[i - 1].x;
+                const dxNext = snPts[i + 1].x - snPts[i].x;
+                const dyPrev = snPts[i].y - snPts[i - 1].y;
+                const dyNext = snPts[i + 1].y - snPts[i].y;
+                if (Math.abs(dxPrev) < 1e-9 || Math.abs(dxNext) < 1e-9) continue;
+                const slopePrev = dyPrev / dxPrev;
+                const slopeNext = dyNext / dxNext;
+                if (Math.sign(slopePrev) !== Math.sign(slopeNext)) {
+                    const label = slopePrev < 0 ? 'minimum' : 'maximum';
+                    results.push({ x: snPts[i].x, y: snPts[i].y, label });
+                }
+            }
+        }
+    }
+
+    // Deduplicate: remove points closer than 0.15 world units with the same label
+    const deduped = [];
+    for (const pt of results) {
+        if (!isFinite(pt.x) || !isFinite(pt.y)) continue;
+        if (!inViewport(pt.x, pt.y)) continue;
+        const tooClose = deduped.some(q =>
+            Math.hypot(pt.x - q.x, pt.y - q.y) < 0.15 && pt.label === q.label
+        );
+        if (!tooClose) deduped.push(pt);
+    }
+
+    return deduped;
+}

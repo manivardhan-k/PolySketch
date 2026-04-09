@@ -1,0 +1,1806 @@
+/**
+ * ui.js — Draw2Function UI layer
+ *
+ * Panels, mode switching, history, erase, plot bar, import/export, image
+ * handling, toast, and all DOM-mutating functions that are not event listeners.
+ * Event listeners live in app.js.
+ *
+ * Reads and mutates global state declared in app.js.
+ * Calls rendering via redraw() from renderer.js.
+ * Calls math pipeline functions from math.js.
+ *
+ * Dependency order: math.js ← renderer.js ← ui.js ← app.js
+ */
+
+import { state, newImgId } from './state.js';
+
+import {
+    normalizeStroke,
+    resampleStroke,
+    buildCSVSamples,
+    buildCatmullRomSpline,
+    classifyCurve,
+    recognizeExplicitForm,
+    buildSnappedPoints,
+    generateEquationStrings,
+    eqToTypable,
+    evaluatePolynomial,
+    assertSplineInterpolates,
+} from './math.js';
+
+import {
+    redraw,
+    startDimAnimation,
+    findHoveredKeyPoint,
+    screenToWorld,
+    worldToScreen,
+    getScreenPoint,
+    cssW,
+    cssH,
+    getSelectionWorldBBox,
+    getHandleScreenPositions,
+    getHandleCursor,
+    getImageHandlePositions,
+    pointInImage,
+} from './renderer.js';
+
+// ─── Toast Notifications ─────────────────────────────────────────────────────
+
+/**
+ * Show a glassmorphism toast notification.
+ * @param {string} message
+ * @param {'info'|'success'|'error'|'warning'} type
+ * @param {number} duration  ms before auto-dismiss
+ */
+export function showToast(message, type = 'info', duration = 4000) {
+    let container = document.getElementById('toast-container');
+    if (!container) {
+        container = document.createElement('div');
+        container.id = 'toast-container';
+        container.style.cssText = [
+            'position:fixed', 'bottom:58px', 'left:50%', 'transform:translateX(-50%)',
+            'display:flex', 'flex-direction:column-reverse', 'align-items:center',
+            'gap:8px', 'z-index:9999', 'pointer-events:none',
+        ].join(';');
+        document.body.appendChild(container);
+    }
+
+    const cfg = {
+        success: { border: 'rgba(4,99,7,0.45)', bg: 'rgba(4,99,7,0.10)', icon: '✓' },
+        error: { border: 'rgba(178,34,34,0.50)', bg: 'rgba(178,34,34,0.10)', icon: '✕' },
+        warning: { border: 'rgba(180,120,0,0.45)', bg: 'rgba(180,120,0,0.09)', icon: '⚠' },
+        info: { border: 'rgba(81,95,116,0.40)', bg: 'rgba(81,95,116,0.08)', icon: 'ℹ' },
+    };
+    const c = cfg[type] || cfg.info;
+
+    const toast = document.createElement('div');
+    toast.style.cssText = [
+        'display:flex', 'align-items:flex-start', 'gap:10px',
+        'padding:11px 16px 11px 13px',
+        `background:${c.bg}`,
+        'backdrop-filter:blur(20px) saturate(160%)',
+        '-webkit-backdrop-filter:blur(20px) saturate(160%)',
+        `border:1px solid ${c.border}`,
+        'border-radius:13px',
+        'box-shadow:0 4px 28px rgba(0,0,0,0.16),inset 0 1px 0 rgba(255,255,255,0.18)',
+        'font-family:var(--font-ui,Inter,sans-serif)', 'font-size:13px',
+        'font-weight:500', 'line-height:1.45',
+        'color:var(--text-primary,#1a2433)',
+        'pointer-events:auto', 'cursor:default',
+        'max-width:380px', 'min-width:200px',
+        'opacity:0', 'transform:translateY(10px) scale(0.97)',
+        'transition:opacity 0.2s ease,transform 0.2s ease',
+        'white-space:pre-wrap', 'word-break:break-word',
+    ].join(';');
+
+    const iconEl = document.createElement('span');
+    iconEl.textContent = c.icon;
+    iconEl.style.cssText = 'font-size:13px;flex-shrink:0;margin-top:1px;opacity:0.8;';
+
+    const msgEl = document.createElement('span');
+    msgEl.style.flex = '1';
+    msgEl.textContent = message;
+
+    const closeEl = document.createElement('button');
+    closeEl.innerHTML = '&times;';
+    closeEl.style.cssText = [
+        'background:none', 'border:none', 'cursor:pointer', 'padding:0',
+        'margin-top:-1px', 'font-size:16px', 'line-height:1',
+        'opacity:0.4', 'color:inherit', 'flex-shrink:0',
+        'pointer-events:auto', 'transition:opacity 0.15s',
+    ].join(';');
+    closeEl.addEventListener('mouseenter', () => { closeEl.style.opacity = '0.8'; });
+    closeEl.addEventListener('mouseleave', () => { closeEl.style.opacity = '0.4'; });
+    closeEl.addEventListener('click', dismiss);
+
+    toast.appendChild(iconEl);
+    toast.appendChild(msgEl);
+    toast.appendChild(closeEl);
+    container.appendChild(toast);
+
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+        toast.style.opacity = '1';
+        toast.style.transform = 'translateY(0) scale(1)';
+    }));
+
+    const timer = setTimeout(dismiss, duration);
+
+    function dismiss() {
+        clearTimeout(timer);
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(6px) scale(0.97)';
+        setTimeout(() => toast.remove(), 220);
+    }
+}
+
+// ─── History ──────────────────────────────────────────────────────────────────
+
+/** Save current strokes AND images to undo stack. Call BEFORE making any change. */
+export function pushHistory() {
+    state.undoStack.push({
+        strokes: JSON.parse(JSON.stringify(state.strokes)),
+        images: state.overlayImages.map(serializeImage),
+    });
+    if (state.undoStack.length > state.MAX_HISTORY) state.undoStack.shift();
+    state.redoStack = [];
+    updateHistoryButtons();
+}
+
+/**
+ * Push an already-serialized snapshot directly onto the undo stack.
+ * @param {{ strokes: object[], images: object[] }} snapshot
+ */
+export function pushHistorySnapshot(snapshot) {
+    state.undoStack.push(snapshot);
+    if (state.undoStack.length > state.MAX_HISTORY) state.undoStack.shift();
+    state.redoStack = [];
+    updateHistoryButtons();
+}
+
+/** Serialise one overlayImage (omitting the live HTMLImageElement). */
+export function serializeImage(oi) {
+    return {
+        id: oi.id, src: oi.src,
+        worldX: oi.worldX, worldY: oi.worldY,
+        worldW: oi.worldW, worldH: oi.worldH,
+        opacity: oi.opacity,
+    };
+}
+
+/** Rehydrate a serialised image record back to a live overlayImage entry. Returns a Promise. */
+export function rehydrateImage(ser) {
+    return new Promise(resolve => {
+        const img = new Image();
+        img.onload = () => resolve({ ...ser, img });
+        img.onerror = () => resolve(null);
+        img.src = ser.src;
+    });
+}
+
+/** Restore a snapshot into strokes[] + overlayImages[] and re-run display pipeline. */
+export function restoreSnapshot(snapshot) {
+    const strokeSnap = Array.isArray(snapshot) ? snapshot : (snapshot.strokes || []);
+    const imageSnap = Array.isArray(snapshot) ? [] : (snapshot.images || []);
+
+    state.strokes = strokeSnap.map(s => {
+        normalizeStroke(s);
+        if (s.isCSV) buildCSVSamples(s); else resampleStroke(s);
+        buildCatmullRomSpline(s);
+        classifyCurve(s);
+        recognizeExplicitForm(s);
+        buildSnappedPoints(s);
+        generateEquationStrings(s);
+        return s;
+    });
+
+    state.selectedIndices.clear();
+    state.selectionDragState = null;
+    state.selectedImageIndex = null;
+    state.imageDragState = null;
+
+    // Reuse already-decoded HTMLImageElement objects where possible
+    const srcToImg = new Map(state.overlayImages.map(oi => [oi.src, oi.img]));
+    const resolved = imageSnap.map(ser => {
+        const cached = srcToImg.get(ser.src);
+        if (cached && cached.complete && cached.naturalWidth > 0) return { ...ser, img: cached };
+        return null;
+    });
+
+    if (resolved.every(r => r !== null)) {
+        state.overlayImages = resolved;
+        _finishRestore();
+    } else {
+        state.overlayImages = [];
+        _finishRestore();
+        Promise.all(imageSnap.map((ser, i) =>
+            resolved[i] ? Promise.resolve(resolved[i]) : rehydrateImage(ser)
+        )).then(loaded => {
+            state.overlayImages = loaded.filter(Boolean);
+            renderImagePanel();
+            redraw();
+        });
+    }
+}
+
+function _finishRestore() {
+    updateStrokeCount();
+    updateHint();
+    renderEquationPanel();
+    renderSelectionPanel();
+    renderImagePanel();
+    redraw();
+}
+
+export function updateHistoryButtons() {
+    state.undoBtn.disabled = state.undoStack.length === 0;
+    state.redoBtn.disabled = state.redoStack.length === 0;
+    state.undoBtn.style.opacity = state.undoStack.length === 0 ? '0.35' : '';
+    state.redoBtn.style.opacity = state.redoStack.length === 0 ? '0.35' : '';
+}
+
+// ─── Image Overlay Helpers ────────────────────────────────────────────────────
+
+
+/** Return index of the image handle hit at screen (px, py), or -1. */
+export function findImageHandle(oi, px, py) {
+    const handles = getImageHandlePositions(oi);
+    for (let i = 0; i < handles.length; i++) {
+        if (Math.hypot(handles[i].x - px, handles[i].y - py) < 10) return i;
+    }
+    return -1;
+}
+
+
+/** Show/hide the image panel and sync slider to the selected image. */
+export function renderImagePanel() {
+    const panel = document.getElementById('image-panel');
+    if (!panel) return;
+    if (state.mode !== 'cursor' || state.selectedImageIndex === null || !state.overlayImages[state.selectedImageIndex]) {
+        panel.classList.add('hidden');
+        return;
+    }
+    panel.classList.remove('hidden');
+    const oi = state.overlayImages[state.selectedImageIndex];
+    const slider = document.getElementById('img-opacity-slider');
+    const label = document.getElementById('img-opacity-value');
+    if (slider) slider.value = Math.round(oi.opacity * 100);
+    if (label) label.textContent = `${Math.round(oi.opacity * 100)}%`;
+}
+
+// ─── Status / Hint ────────────────────────────────────────────────────────────
+
+export function updateStrokeCount() {
+    const n = state.strokes.length;
+    state.strokeCount.textContent = n === 0 ? '0 strokes' : n === 1 ? '1 stroke' : `${n} strokes`;
+}
+
+export function updateHint() {
+    if (state.hasInteracted) { state.canvasHint.classList.add('hidden'); return; }
+    if (state.strokes.length > 0) state.canvasHint.classList.add('hidden');
+    else state.canvasHint.classList.remove('hidden');
+}
+
+/** Dismiss the instructional hint text on the first canvas interaction. */
+export function markInteracted() {
+    if (state.hasInteracted) return;
+    state.hasInteracted = true;
+    state.canvasHint.classList.add('hidden');
+}
+
+// ─── Zoom ─────────────────────────────────────────────────────────────────────
+
+export const MIN_SCALE = 2;
+export const MAX_SCALE = 250;
+export const ZOOM_STEP = 1.5;
+
+export function updateZoomDisplay() {
+    const initScale = Math.min(cssW(), cssH()) / 20;
+    const pct = initScale > 0 ? Math.round((state.scale / initScale) * 100) : Math.round(state.scale * 100);
+    state.zoomDisplay.textContent = `${pct}%`;
+}
+
+/**
+ * Zoom in/out keeping the visual point at (pivotSX, pivotSY) stable.
+ */
+export function applyZoom(factor, pivotSX, pivotSY) {
+    const newScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, state.scale * factor));
+    if (newScale === state.scale) return;
+
+    markInteracted();
+
+    const worldPivot = screenToWorld(pivotSX, pivotSY);
+    state.scale = newScale;
+    state.xOffset = pivotSX - worldPivot.x * state.scale;
+    state.yOffset = pivotSY - worldPivot.y * state.scale;
+
+    const tooltip = document.getElementById('key-point-tooltip');
+    if (tooltip) tooltip.classList.remove('visible');
+
+    updateZoomDisplay();
+    redraw();
+}
+
+// ─── Mode Switching ───────────────────────────────────────────────────────────
+
+export function setEraseMode(em) {
+    state.eraseMode = em;
+    state.eraseFullBtn.classList.toggle('active', em === 'full');
+    state.erasePartialBtn.classList.toggle('active', em === 'partial');
+    state.eraseFullBtn.setAttribute('aria-pressed', String(em === 'full'));
+    state.erasePartialBtn.setAttribute('aria-pressed', String(em === 'partial'));
+    state.canvas.classList.remove('mode-erase', 'mode-erase-partial');
+    state.canvas.classList.add(em === 'partial' ? 'mode-erase-partial' : 'mode-erase');
+}
+
+export function setMode(newMode) {
+    state.mode = newMode;
+
+    state.modeDrawBtn.classList.toggle('active', state.mode === 'draw');
+    state.modeEraseBtn.classList.toggle('active', state.mode === 'erase');
+    state.modeCursorBtn.classList.toggle('active', state.mode === 'cursor');
+    state.modeDrawBtn.setAttribute('aria-pressed', String(state.mode === 'draw'));
+    state.modeEraseBtn.setAttribute('aria-pressed', String(state.mode === 'erase'));
+    state.modeCursorBtn.setAttribute('aria-pressed', String(state.mode === 'cursor'));
+
+    state.eraseSubmodeEl.classList.toggle('hidden', state.mode !== 'erase');
+
+    state.canvas.classList.remove('mode-draw', 'mode-erase', 'mode-erase-partial', 'mode-cursor');
+    if (state.mode === 'erase') {
+        state.canvas.classList.add(state.eraseMode === 'partial' ? 'mode-erase-partial' : 'mode-erase');
+    } else {
+        state.canvas.classList.add(`mode-${state.mode}`);
+    }
+
+    if (state.mode !== 'cursor') {
+        if (state.selectedIndices.size > 0) {
+            state.selectedIndices.clear();
+            state.selectionDragState = null;
+            renderEquationPanel();
+            renderSelectionPanel();
+        }
+        if (state.selectedImageIndex !== null) {
+            state.selectedImageIndex = null;
+            state.imageDragState = null;
+        }
+    }
+    renderImagePanel();
+
+    const hints = {
+        draw: 'Click and drag to draw',
+        erase: state.eraseMode === 'partial' ? 'Drag to brush-erase points' : 'Click a stroke to erase it',
+        cursor: 'Click a curve to select  ·  Drag empty space to pan',
+    };
+    state.canvasHint.textContent = hints[state.mode];
+    if (state.strokes.length > 0) state.canvasHint.classList.add('hidden');
+
+    redraw();
+}
+
+export function setActiveColor(hex) {
+    state.activeColor = hex;
+    state.colorSwatch.style.background = hex;
+    state.colorPicker.value = hex;
+    state.paletteDots.forEach(dot => {
+        dot.classList.toggle('active', dot.dataset.color === hex);
+    });
+}
+
+// ─── Erase ────────────────────────────────────────────────────────────────────
+
+export const ERASE_RADIUS_FULL = 15; // screen px
+export const ERASE_RADIUS_PARTIAL = 15; // screen px
+export const ENDPOINT_SNAP_RADIUS = 20; // screen px
+
+/** Screen-space distance from (sx, sy) to the closest point on a stroke. */
+export function strokeScreenDistance(stroke, sx, sy) {
+    let minD2 = Infinity;
+    const pts = (stroke.snapped && stroke.snappedPoints?.length > 0)
+        ? stroke.snappedPoints : stroke.points;
+    for (const pt of pts) {
+        const { x: px, y: py } = worldToScreen(pt.x, pt.y);
+        const d2 = (px - sx) ** 2 + (py - sy) ** 2;
+        if (d2 < minD2) minD2 = d2;
+    }
+    return Math.sqrt(minD2);
+}
+
+/** Find the nearest spline segment to a screen point, within 40 px. */
+export function findNearestSegment(sx, sy) {
+    const SNAP_RADIUS = 40;
+    let best = null, bestD = Infinity;
+
+    for (const stroke of state.strokes) {
+        if (stroke.isPlotted) continue;
+        const spline = stroke.spline;
+        if (!spline || spline.segments.length === 0) continue;
+        const segs = spline.segments;
+        for (let si = 0; si < segs.length; si++) {
+            const seg = segs[si];
+            for (let i = 0; i <= 30; i++) {
+                const u = i / 30;
+                const wx = evaluatePolynomial(seg.ax, u);
+                const wy = evaluatePolynomial(seg.ay, u);
+                const sp2 = worldToScreen(wx, wy);
+                const d = Math.hypot(sp2.x - sx, sp2.y - sy);
+                if (d < bestD) {
+                    bestD = d;
+                    best = {
+                        stroke, seg, si, segCount: segs.length, u,
+                        t: seg.tStart + u * (seg.tEnd - seg.tStart)
+                    };
+                }
+            }
+        }
+    }
+    return bestD < SNAP_RADIUS ? best : null;
+}
+
+/** Find the nearest knot to a screen point across all spline strokes, within 30 px. */
+export function findNearestKnot(sx, sy) {
+    const SNAP_RADIUS = 30;
+    let best = null, bestD = Infinity;
+
+    for (const stroke of state.strokes) {
+        const spline = stroke.spline;
+        if (!spline) continue;
+        spline.controlPoints.forEach((p, ki) => {
+            const sp = worldToScreen(p.x, p.y);
+            const d = Math.hypot(sp.x - sx, sp.y - sy);
+            if (d < bestD) {
+                bestD = d;
+                best = { stroke, knot: p, ki, t: spline.tvals[ki] };
+            }
+        });
+    }
+    return bestD < SNAP_RADIUS ? best : null;
+}
+
+/**
+ * Find the nearest open endpoint of any non-closed stroke within ENDPOINT_SNAP_RADIUS.
+ * Returns { strokeIdx, end, point } or null.
+ */
+export function findNearestEndpoint(sx, sy) {
+    let best = null, bestD = Infinity;
+
+    for (let i = 0; i < state.strokes.length; i++) {
+        const stroke = state.strokes[i];
+        if (stroke.curveType === 'closed') continue;
+        const pts = (stroke.snapped && stroke.snappedPoints && stroke.snappedPoints.length > 0)
+            ? stroke.snappedPoints : stroke.points;
+        if (!pts || pts.length < 1) continue;
+
+        for (const end of ['first', 'last']) {
+            const p = end === 'first' ? pts[0] : pts[pts.length - 1];
+            const sp = worldToScreen(p.x, p.y);
+            const d = Math.hypot(sp.x - sx, sp.y - sy);
+            if (d < bestD && d < ENDPOINT_SNAP_RADIUS) {
+                bestD = d;
+                best = { strokeIdx: i, end, point: p };
+            }
+        }
+    }
+    return best;
+}
+
+/** Full-stroke erase: remove the nearest stroke within threshold. */
+export function eraseFullAt(sx, sy) {
+    let closest = -1, closestDist = Infinity;
+    for (let i = 0; i < state.strokes.length; i++) {
+        const d = strokeScreenDistance(state.strokes[i], sx, sy);
+        if (d < ERASE_RADIUS_FULL && d < closestDist) { closestDist = d; closest = i; }
+    }
+    if (closest !== -1) {
+        pushHistory();
+        state.strokes.splice(closest, 1);
+        state.strokes.forEach(s => generateEquationStrings(s));
+        updateStrokeCount();
+        updateHint();
+        renderEquationPanel();
+        redraw();
+    }
+}
+
+/**
+ * Partial erase: split strokes at erased points into contiguous segments.
+ */
+export function erasePartialAt(sx, sy) {
+    const worldRadius = ERASE_RADIUS_PARTIAL / state.scale;
+    const wp = screenToWorld(sx, sy);
+    const r2 = worldRadius * worldRadius;
+
+    let changed = false;
+    const newStrokes = [];
+
+    for (const stroke of state.strokes) {
+        const erasePts = (stroke.snapped && stroke.snappedPoints?.length > 0)
+            ? stroke.snappedPoints : stroke.points;
+        const keep = erasePts.map(pt => {
+            const dx = pt.x - wp.x, dy = pt.y - wp.y;
+            return dx * dx + dy * dy > r2;
+        });
+
+        if (!keep.some(k => !k)) { newStrokes.push(stroke); continue; }
+
+        changed = true;
+        const srcPts = (stroke.snapped && stroke.snappedPoints?.length > 0)
+            ? stroke.snappedPoints : stroke.points;
+        let segment = [];
+        for (let i = 0; i < srcPts.length; i++) {
+            if (keep[i]) {
+                segment.push(srcPts[i]);
+            } else {
+                if (segment.length >= 1) newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
+                segment = [];
+            }
+        }
+        if (segment.length >= 1) newStrokes.push({ color: stroke.color, width: stroke.width, points: segment });
+    }
+
+    if (changed) {
+        if (!state.isPartialErasing) pushHistory();
+        state.strokes = newStrokes;
+        state.strokes.forEach(s => {
+            normalizeStroke(s);
+            resampleStroke(s);
+            buildCatmullRomSpline(s);
+            classifyCurve(s);
+            recognizeExplicitForm(s);
+            buildSnappedPoints(s);
+            generateEquationStrings(s);
+        });
+        updateStrokeCount();
+        updateHint();
+        renderEquationPanel();
+        redraw();
+    }
+}
+
+/** Dispatch to the correct erase handler based on current eraseMode. */
+export function eraseAt(sx, sy) {
+    if (state.eraseMode === 'partial') erasePartialAt(sx, sy);
+    else eraseFullAt(sx, sy);
+}
+
+// ─── Selection Helpers ────────────────────────────────────────────────────────
+
+
+/** Deep-copy points of all selected strokes for pre-drag snapshot. */
+export function deepCopySelectedStrokes() {
+    const copies = new Map();
+    for (const idx of state.selectedIndices) {
+        const s = state.strokes[idx];
+        if (!s) continue;
+        copies.set(idx, {
+            points: s.points.map(p => ({ x: p.x, y: p.y })),
+            snappedPoints: s.snappedPoints ? s.snappedPoints.map(p => ({ x: p.x, y: p.y })) : null,
+            snapped: s.snapped,
+            explicitForm: s.explicitForm ? JSON.parse(JSON.stringify(s.explicitForm)) : null,
+        });
+    }
+    return copies;
+}
+
+/**
+ * Return screen positions for the 8 bbox handles.
+ * Layout:  0─1─2
+ *          7   3
+ *          6─5─4
+ */
+
+/** Hit-test the 8 handles; returns handle index or -1. */
+export function findHitHandle(sx, sy) {
+    if (state.selectedIndices.size === 0) return -1;
+    const bbox = getSelectionWorldBBox();
+    if (!bbox) return -1;
+    const PAD = 10;
+    const tl = worldToScreen(bbox.minX, bbox.minY);
+    const br = worldToScreen(bbox.maxX, bbox.maxY);
+    const handles = getHandleScreenPositions(tl.x - PAD, tl.y - PAD, (br.x - tl.x) + PAD * 2, (br.y - tl.y) + PAD * 2);
+    for (let i = 0; i < handles.length; i++) {
+        if (Math.hypot(sx - handles[i].x, sy - handles[i].y) < 9) return i;
+    }
+    return -1;
+}
+
+/** Return index of closest stroke within radius screen px, or -1. */
+export function findStrokeAtScreenPoint(sx, sy, radius = 14) {
+    let best = -1, bestD = Infinity;
+    for (let i = 0; i < state.strokes.length; i++) {
+        const d = strokeScreenDistance(state.strokes[i], sx, sy);
+        if (d < radius && d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+}
+
+
+/**
+ * Show or hide the selection contextual panel.
+ * Populates color swatches and brush slider from first selected stroke.
+ */
+export function renderSelectionPanel() {
+    const panel = document.getElementById('selection-panel');
+    if (!panel) return;
+    if (state.selectedIndices.size === 0) { panel.classList.add('hidden'); return; }
+    panel.classList.remove('hidden');
+
+    const swatchContainer = document.getElementById('sel-color-swatches');
+    if (swatchContainer && swatchContainer.childElementCount === 0) {
+        const PALETTE = ['#b22222', '#00113a', '#046307', '#5b0080', '#5c4033', '#d4af37', '#333333', '#515f74'];
+        PALETTE.forEach(col => {
+            const dot = document.createElement('button');
+            dot.className = 'sel-swatch-dot';
+            dot.style.background = col;
+            dot.title = col;
+            dot.addEventListener('click', () => {
+                applyColorToSelection(col);
+                updateSelectionSwatchActive(col);
+            });
+            swatchContainer.appendChild(dot);
+        });
+    }
+
+    const firstIdx = [...state.selectedIndices][0];
+    const firstStroke = state.strokes[firstIdx];
+    if (firstStroke) {
+        updateSelectionSwatchActive(firstStroke.color);
+        const slider = document.getElementById('sel-brush-size');
+        const label = document.getElementById('sel-brush-value');
+        if (slider) slider.value = firstStroke.width;
+        if (label) label.textContent = `${firstStroke.width}px`;
+    }
+}
+
+export function updateSelectionSwatchActive(color) {
+    document.querySelectorAll('.sel-swatch-dot').forEach(d => {
+        d.classList.toggle('active', d.style.background === color || d.title === color);
+    });
+}
+
+export function applyColorToSelection(color) {
+    if (state.selectedIndices.size === 0) return;
+    pushHistory();
+    for (const idx of state.selectedIndices) {
+        if (state.strokes[idx]) state.strokes[idx].color = color;
+    }
+    renderEquationPanel();
+    redraw();
+}
+
+// ─── Equation Panel ───────────────────────────────────────────────────────────
+
+/**
+ * Rebuild the left pane equation list from the current strokes array.
+ * Diffs against existing cards to avoid unnecessary DOM churn.
+ */
+export function renderEquationPanel() {
+    const placeholder = document.getElementById('equation-placeholder');
+
+    const existingCards = new Map();
+    state.equationList.querySelectorAll('.eq-card').forEach(el => {
+        const idx = parseInt(el.getAttribute('data-stroke-index'), 10);
+        if (!isNaN(idx)) existingCards.set(idx, el);
+    });
+
+    const validIndices = new Set();
+    let validCount = 0;
+
+    state.strokes.forEach((stroke, idx) => {
+        if (!stroke.equationStrings) return;
+        validCount++;
+        validIndices.add(idx);
+
+        if (existingCards.has(idx)) {
+            // ── Update existing card in-place ──
+            const card = existingCards.get(idx);
+            card.setAttribute('data-stroke-index', idx);
+            card.classList.toggle('editing', state.editingStrokeIndex === idx);
+            card.classList.toggle('selected', state.selectedIndices.has(idx));
+
+            const swatch = card.querySelector('.eq-swatch');
+            if (swatch) swatch.style.background = stroke.color || '#7c3aed';
+
+            const body = card.querySelector('.eq-body');
+            if (body) {
+                const eqStr = JSON.stringify(stroke.equationStrings);
+                if (body.dataset.eqStr !== eqStr) {
+                    body.dataset.eqStr = eqStr;
+                    _buildEqBody(body, stroke);
+                }
+            }
+
+            const snapToggle = card.querySelector('.snap-toggle');
+            if (snapToggle && stroke.explicitForm) {
+                const snappedStr = String(stroke.snapped);
+                if (snapToggle.dataset.snapped !== snappedStr) {
+                    snapToggle.dataset.snapped = snappedStr;
+                    snapToggle.title = stroke.snapped ? 'Show original' : 'Snap to curve';
+                    snapToggle.innerHTML = _snapToggleSVG(stroke.snapped);
+                }
+            }
+        } else {
+            // ── Create new card ──
+            const card = _buildEqCard(stroke, idx);
+            state.equationList.appendChild(card);
+        }
+    });
+
+    existingCards.forEach((card, idx) => {
+        if (!validIndices.has(idx)) card.remove();
+    });
+
+    if (placeholder) placeholder.style.display = validCount === 0 ? '' : 'none';
+}
+
+function _snapToggleSVG(snapped) {
+    return snapped
+        ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 2a10 10 0 1 0 0 20A10 10 0 0 0 12 2z"/><path d="M8 12h8M12 8v8"/></svg>`
+        : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+}
+
+function _buildEqBody(body, stroke) {
+    body.innerHTML = '';
+    if (stroke.equationStrings.explicit) {
+        const line = document.createElement('div');
+        line.className = 'eq-line';
+        line.textContent = stroke.equationStrings.explicit;
+        body.appendChild(line);
+    } else {
+        for (const key of ['x', 'y']) {
+            if (stroke.equationStrings[key]) {
+                const line = document.createElement('div');
+                line.className = 'eq-line';
+                line.textContent = stroke.equationStrings[key];
+                body.appendChild(line);
+            }
+        }
+    }
+    if (stroke.equationStrings.note) {
+        stroke.equationStrings.note.split('\n').forEach(text => {
+            const line = document.createElement('div');
+            line.className = 'eq-line';
+            line.style.color = 'var(--text-muted)';
+            line.style.fontSize = '0.78rem';
+            line.textContent = text;
+            body.appendChild(line);
+        });
+    }
+}
+
+function _buildEqCard(stroke, idx) {
+    const card = document.createElement('div');
+    card.className = 'eq-card eq-card-new';
+    card.setAttribute('data-stroke-index', idx);
+    if (state.editingStrokeIndex === idx) card.classList.add('editing');
+    if (state.selectedIndices.has(idx)) card.classList.add('selected');
+
+    card.addEventListener('mouseenter', () => {
+        state.hoveredStrokeIndex = idx;
+        startDimAnimation(0.28);
+    });
+    card.addEventListener('mouseleave', () => {
+        startDimAnimation(1.0);
+        const clearIdx = idx;
+        setTimeout(() => {
+            if (state.hoveredStrokeIndex === clearIdx) state.hoveredStrokeIndex = null;
+        }, state.DIM_DURATION_MS + 20);
+    });
+
+    card.addEventListener('click', (e) => {
+        if (e.target.closest('.snap-toggle')) return;
+        e.preventDefault();
+        if (e.shiftKey) {
+            if (state.selectedIndices.has(idx)) state.selectedIndices.delete(idx);
+            else state.selectedIndices.add(idx);
+        } else {
+            if (state.mode !== 'cursor') setMode('cursor');
+            state.selectedIndices = new Set([idx]);
+            if (state.selectedImageIndex !== null) { state.selectedImageIndex = null; state.imageDragState = null; renderImagePanel(); }
+        }
+        renderEquationPanel();
+        clearTimeout(state._selPanelRevealTimer);
+        state._selPanelRevealTimer = setTimeout(() => {
+            if (!state._isDoubleClickPending) {
+                if (!state.plotBar.classList.contains('hidden') && state.editingStrokeIndex !== idx) closePlotBar();
+                renderSelectionPanel();
+            }
+        }, 220);
+        redraw();
+    });
+
+    card.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.snap-toggle')) return;
+        state._isDoubleClickPending = true;
+        clearTimeout(state._selPanelRevealTimer);
+        state._selPanelRevealTimer = null;
+
+        state.selectedIndices.clear();
+        state.selectionDragState = null;
+        if (state.selectedImageIndex !== null) { state.selectedImageIndex = null; state.imageDragState = null; renderImagePanel(); }
+        renderSelectionPanel();
+
+        const expr = _getEditExpr(stroke);
+        document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+        card.classList.add('editing');
+
+        if (!state.plotBar.classList.contains('hidden')) {
+            state.editingStrokeIndex = idx;
+            state.plotInput.value = expr;
+            state.plotInput.focus();
+            state.plotInput.select();
+            startDimAnimation(0.28);
+        } else {
+            openPlotBar(expr, idx);
+        }
+        renderEquationPanel();
+        redraw();
+        setTimeout(() => { state._isDoubleClickPending = false; }, 0);
+    });
+
+    const swatch = document.createElement('div');
+    swatch.className = 'eq-swatch';
+    swatch.style.background = stroke.color || '#7c3aed';
+    card.appendChild(swatch);
+
+    const body = document.createElement('div');
+    body.className = 'eq-body';
+    body.dataset.eqStr = JSON.stringify(stroke.equationStrings);
+    _buildEqBody(body, stroke);
+    card.appendChild(body);
+
+    if (stroke.explicitForm) {
+        const toggleSnap = document.createElement('button');
+        toggleSnap.className = 'snap-toggle';
+        toggleSnap.dataset.snapped = String(stroke.snapped);
+        toggleSnap.title = stroke.snapped ? 'Show original' : 'Snap to curve';
+        toggleSnap.innerHTML = _snapToggleSVG(stroke.snapped);
+        toggleSnap.addEventListener('click', (e) => {
+            e.stopPropagation();
+            pushHistory();
+            stroke.snapped = !stroke.snapped;
+            renderEquationPanel();
+            redraw();
+        });
+        card.appendChild(toggleSnap);
+    }
+
+    return card;
+}
+
+function _getEditExpr(stroke) {
+    if (stroke.explicitForm?.raw) return stroke.explicitForm.raw;
+    if (stroke.explicitForm?.eq) {
+        const orientation = stroke.explicitForm.type?.endsWith('-x') ? 'yx' : 'xy';
+        return eqToTypable(stroke.explicitForm.eq, orientation);
+    }
+    if (stroke.equationStrings?.explicit) return eqToTypable(stroke.equationStrings.explicit, 'xy');
+    return '';
+}
+
+// ─── Plot Bar ─────────────────────────────────────────────────────────────────
+
+/**
+ * Parse a user-entered function string into { orientation, fn }.
+ * Accepts "y = expr" or "x = expr". Returns null on failure.
+ */
+export function parseExpressionInput(raw) {
+    const str = raw.trim();
+    let orientation, exprStr;
+
+    const yMatch = str.match(/^y\s*=\s*(.+)$/i);
+    const xMatch = str.match(/^x\s*=\s*(.+)$/i);
+
+    if (yMatch) { orientation = 'xy'; exprStr = yMatch[1]; }
+    else if (xMatch) { orientation = 'yx'; exprStr = xMatch[1]; }
+    else { orientation = 'xy'; exprStr = str; }
+
+    let e = exprStr
+        .replace(/\^/g, '**')
+        .replace(/\bpi\b/gi, '(' + Math.PI + ')')
+        .replace(/\be\b/g, '(' + Math.E + ')')
+        .replace(/\bsin\b/g, 'Math.sin')
+        .replace(/\bcos\b/g, 'Math.cos')
+        .replace(/\btan\b/g, 'Math.tan')
+        .replace(/\bsqrt\b/g, 'Math.sqrt')
+        .replace(/\babs\b/g, 'Math.abs')
+        .replace(/\blog\b/g, 'Math.log10')
+        .replace(/\bln\b/g, 'Math.log')
+        .replace(/(\d)(x|y)/g, '$1*$2')
+        .replace(/(\d)\(/g, '$1*(')
+        .replace(/\)(x|y|\d)/g, ')*$1');
+
+    const varName = orientation === 'xy' ? 'x' : 'y';
+    try {
+        // eslint-disable-next-line no-new-func
+        const fn = new Function(varName, `"use strict"; try { return (${e}); } catch(e) { return NaN; }`);
+        if (typeof fn(1) !== 'number') return null;
+        return { orientation, fn };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Sample a parsed function over the visible world range and build a stroke.
+ * Returns the stroke or null if too few valid points were produced.
+ */
+export function buildPlottedStroke(parsed, color, width) {
+    const W = cssW(), H = cssH(), SAMPLES = 400;
+    const points = [];
+
+    if (parsed.orientation === 'xy') {
+        const xMin = screenToWorld(0, 0).x;
+        const xMax = screenToWorld(W, 0).x;
+        for (let i = 0; i <= SAMPLES; i++) {
+            const x = xMin + (i / SAMPLES) * (xMax - xMin);
+            const yMath = parsed.fn(x);
+            if (!isFinite(yMath)) continue;
+            const y = -yMath;
+            if (worldToScreen(x, y).y < -H * 2 || worldToScreen(x, y).y > H * 3) continue;
+            points.push({ x, y });
+        }
+    } else {
+        const yWorldMin = screenToWorld(0, H).y;
+        const yWorldMax = screenToWorld(0, 0).y;
+        for (let i = 0; i <= SAMPLES; i++) {
+            const yWorld = yWorldMin + (i / SAMPLES) * (yWorldMax - yWorldMin);
+            const x = parsed.fn(-yWorld);
+            if (!isFinite(x)) continue;
+            if (worldToScreen(x, yWorld).x < -W * 2 || worldToScreen(x, yWorld).x > W * 3) continue;
+            points.push({ x, y: yWorld });
+        }
+    }
+
+    if (points.length < 2) return null;
+    return {
+        color: color || state.activeColor,
+        width: width || state.brushWidth,
+        points,
+        isPlotted: true,
+        plottedExpr: state.plotInput.value.trim(),
+        plottedRaw: state.plotInput.value.trim(),
+    };
+}
+
+/**
+ * Run the full pipeline on a plotted stroke and push to strokes[].
+ * Replaces editingStrokeIndex if set.
+ */
+export function commitPlottedStroke(stroke) {
+    normalizeStroke(stroke);
+    resampleStroke(stroke);
+    buildCatmullRomSpline(stroke);
+    classifyCurve(stroke);
+    recognizeExplicitForm(stroke);
+    stroke.explicitForm = { type: 'plotted', eq: stroke.plottedExpr, rmse: 0, raw: stroke.plottedRaw };
+    buildSnappedPoints(stroke);
+    stroke.equationStrings = { explicit: stroke.plottedExpr, x: null, y: null, note: '' };
+
+    pushHistory();
+    if (state.editingStrokeIndex !== null && state.strokes[state.editingStrokeIndex]) {
+        state.strokes[state.editingStrokeIndex] = stroke;
+    } else {
+        state.strokes.push(stroke);
+        state.editingStrokeIndex = state.strokes.length - 1;
+    }
+
+    updateStrokeCount();
+    renderEquationPanel();
+    redraw();
+}
+
+export function openPlotBar(prefillExpr, strokeIdx) {
+    const alreadyOpen = !state.plotBar.classList.contains('hidden');
+    state.editingStrokeIndex = strokeIdx !== undefined ? strokeIdx : null;
+    state.plotInput.value = prefillExpr || '';
+
+    if (alreadyOpen) {
+        state.plotInput.focus();
+        state.plotInput.select();
+    } else {
+        state.plotBar.classList.remove('hidden');
+        state.plotInput.focus();
+        state.plotInput.select();
+    }
+
+    const addFnBtn = document.getElementById('add-fn-btn');
+    if (addFnBtn && state.editingStrokeIndex === null) addFnBtn.classList.add('active');
+    if (state.editingStrokeIndex !== null) startDimAnimation(0.28);
+}
+
+export function closePlotBar() {
+    const wasEditing = state.editingStrokeIndex !== null;
+    state.plotBar.classList.add('hidden');
+    state.plotInput.value = '';
+    state.editingStrokeIndex = null;
+    document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+    const addFnBtn = document.getElementById('add-fn-btn');
+    if (addFnBtn) addFnBtn.classList.remove('active');
+    if (wasEditing) {
+        if (state.hoveredStrokeIndex === null) startDimAnimation(1.0);
+        else startDimAnimation(0.28);
+    }
+}
+
+export function tryPlot() {
+    const raw = state.plotInput.value.trim();
+    if (!raw) return;
+
+    const parsed = parseExpressionInput(raw);
+    if (!parsed) {
+        state.plotInput.style.color = 'var(--danger)';
+        setTimeout(() => { state.plotInput.style.color = ''; }, 800);
+        return;
+    }
+
+    let color = state.activeColor, width = state.brushWidth;
+    if (state.editingStrokeIndex !== null && state.strokes[state.editingStrokeIndex]) {
+        color = state.strokes[state.editingStrokeIndex].color;
+        width = state.strokes[state.editingStrokeIndex].width;
+    }
+
+    const stroke = buildPlottedStroke(parsed, color, width);
+    if (!stroke) {
+        state.plotInput.style.color = 'var(--danger)';
+        setTimeout(() => { state.plotInput.style.color = ''; }, 800);
+        return;
+    }
+    commitPlottedStroke(stroke);
+}
+
+// ─── Import / Export ──────────────────────────────────────────────────────────
+
+export function getStrokes() {
+    return JSON.parse(JSON.stringify(state.strokes));
+}
+
+export function exportCanvas() {
+    if (state.strokes.length === 0 && state.overlayImages.length === 0) return;
+    const payload = state.strokes.map(s => {
+        const entry = {
+            color: s.color,
+            width: s.width,
+            points: s.points.filter(p => isFinite(p.x) && isFinite(p.y)),
+        };
+        if (s.isCSV) entry.isCSV = true;
+        if (s.isPlotted) entry.isPlotted = true;
+        if (s.plottedRaw) entry.plottedRaw = s.plottedRaw;
+        return entry;
+    });
+    const blob = new Blob(
+        [JSON.stringify({ strokes: payload, images: state.overlayImages.map(serializeImage) }, null, 2)],
+        { type: 'application/json' }
+    );
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'canvas.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+}
+
+export function importCanvas(file) {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        let payload;
+        try {
+            payload = JSON.parse(e.target.result);
+        } catch {
+            console.warn('[Draw2Function] importCanvas: invalid JSON.');
+            return;
+        }
+
+        const strokePayload = Array.isArray(payload) ? payload : (payload.strokes || []);
+        const imagePayload = Array.isArray(payload) ? [] : (payload.images || []);
+
+        if (strokePayload.length === 0 && imagePayload.length === 0) {
+            console.warn('[Draw2Function] importCanvas: empty payload.');
+            return;
+        }
+
+        pushHistory();
+
+        for (const entry of strokePayload) {
+            if (!Array.isArray(entry.points) || entry.points.length === 0) continue;
+            const s = {
+                color: entry.color || '#515f74',
+                width: typeof entry.width === 'number' ? entry.width : 3,
+                points: entry.points.filter(p => isFinite(p.x) && isFinite(p.y)),
+            };
+            if (!s.points.length) continue;
+
+            if (entry.isPlotted && entry.plottedRaw) {
+                const parsed = parseExpressionInput(entry.plottedRaw);
+                if (parsed) {
+                    const rebuilt = buildPlottedStroke(parsed, s.color, s.width);
+                    if (rebuilt) {
+                        normalizeStroke(rebuilt);
+                        resampleStroke(rebuilt);
+                        buildCatmullRomSpline(rebuilt);
+                        classifyCurve(rebuilt);
+                        recognizeExplicitForm(rebuilt);
+                        rebuilt.explicitForm = { type: 'plotted', eq: entry.plottedRaw, rmse: 0, raw: entry.plottedRaw };
+                        buildSnappedPoints(rebuilt);
+                        rebuilt.equationStrings = { explicit: entry.plottedRaw, x: null, y: null, note: '' };
+                        state.strokes.push(rebuilt);
+                        continue;
+                    }
+                }
+            }
+
+            if (entry.isCSV) {
+                s.isCSV = true;
+                normalizeStroke(s);
+                buildCSVSamples(s);
+                buildCatmullRomSpline(s);
+                assertSplineInterpolates(s);
+            } else {
+                normalizeStroke(s);
+                resampleStroke(s);
+                buildCatmullRomSpline(s);
+            }
+            classifyCurve(s);
+            recognizeExplicitForm(s);
+            buildSnappedPoints(s);
+            generateEquationStrings(s);
+            state.strokes.push(s);
+        }
+
+        Promise.all(imagePayload.map(rehydrateImage)).then(loaded => {
+            state.overlayImages.push(...loaded.filter(Boolean));
+            renderImagePanel();
+            redraw();
+        });
+
+        updateStrokeCount();
+        updateHint();
+        renderEquationPanel();
+        redraw();
+    };
+    reader.readAsText(file);
+}
+
+export function exportLastStrokeAsCSV() {
+    const stroke = state.strokes[state.strokes.length - 1];
+    if (!stroke) return;
+
+    const exportPts = (stroke.snapped && stroke.snappedPoints && stroke.snappedPoints.length > 0)
+        ? stroke.snappedPoints : stroke.points;
+    if (!exportPts || exportPts.length === 0) return;
+
+    const validPts = exportPts.filter(p => isFinite(p.x) && isFinite(p.y));
+    if (validPts.length === 0) return;
+
+    const rows = validPts.map(p => `${p.x.toFixed(1)},${(-p.y).toFixed(1)}`);
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'stroke.csv';
+    a.click();
+    URL.revokeObjectURL(a.href);
+}
+
+// ─── Image Tracing (Gemini) ───────────────────────────────────────────────────
+
+export async function traceImageCurves() {
+    const oi = state.overlayImages[state.selectedImageIndex];
+    if (!oi) return;
+
+    const btn = document.getElementById('img-trace-btn');
+    if (btn) { btn.textContent = 'Detecting…'; btn.disabled = true; }
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = oi.img.naturalWidth;
+    offscreen.height = oi.img.naturalHeight;
+    offscreen.getContext('2d').drawImage(oi.img, 0, 0);
+    const base64 = offscreen.toDataURL('image/jpeg', 0.85).split(',')[1];
+
+    const TRACE_PROMPT = `Analyse this mathematical graph image carefully.
+ 
+Identify every clearly visible curve. For each one return a JSON object with these exact fields:
+ 
+For lines, parabolas, cubics, sine/cosine waves, and any curve expressible as y = f(x) or x = f(y):
+  {
+    "kind": "explicit",
+    "type": "line" | "parabola" | "cubic" | "sine" | "cosine" | "other",
+    "equation": "<typable expression — MUST start with 'y = ' or 'x = ', e.g. 'y = 2*x^2 - 3*x + 1'>"
+  }
+ 
+For circles and ellipses (which cannot be written as a single explicit function):
+  {
+    "kind": "implicit",
+    "type": "circle" | "ellipse",
+    "cx": <number — x coordinate of centre, standard math axes>,
+    "cy": <number — y coordinate of centre, standard math axes>,
+    "rx": <number — x-axis radius or semi-axis>,
+    "ry": <number — y-axis radius or semi-axis>
+  }
+ 
+Rules:
+- Use standard math convention: positive y is up.
+- For the "equation" field use only: +  -  *  /  ^  ()  x  y  sin  cos  tan  sqrt  abs  pi  e
+- Implicit multiplication like 2x must be written as 2*x.
+- Do NOT include implicit algebraic forms like "(x-1)^2 + y^2 = 4" — use the kind/cx/cy/rx/ry format instead.
+- If the graph has axis labels or tick marks, use them to calibrate coordinates.
+- Return ONLY a valid JSON array with no markdown, no explanation, no extra keys.
+ 
+Example output:
+[
+  {"kind":"explicit","type":"parabola","equation":"y = x^2 - 2"},
+  {"kind":"explicit","type":"line","equation":"y = 2*x + 1"},
+  {"kind":"implicit","type":"circle","cx":0,"cy":0,"rx":3,"ry":3}
+]`;
+
+    try {
+        const { GoogleGenAI } = await import('https://esm.sh/@google/genai');
+        const apiKey = sessionStorage.getItem('gemini_api_key');
+        if (!apiKey) {
+            document.getElementById('settings-btn')?.click();
+            showToast('No Gemini API key found. Add yours in Settings.', 'warning', 5000);
+            throw new Error('No Gemini API key set.');
+        }
+        const ai = new GoogleGenAI({ apiKey });
+        const result = await ai.models.generateContent({
+            model: 'gemini-2.5-flash',
+            contents: [{
+                role: 'user', parts: [
+                    { text: TRACE_PROMPT },
+                    { inlineData: { mimeType: 'image/jpeg', data: base64 } },
+                ]
+            }],
+        });
+
+        const curves = JSON.parse((result.text || '').replace(/```json|```/g, '').trim());
+        if (!Array.isArray(curves) || curves.length === 0) throw new Error('No curves detected in this image.');
+
+        pushHistory();
+        const TRACE_COLORS = ['#b22222', '#046307', '#5b0080', '#00113a', '#d4af37', '#5c4033'];
+        let added = 0;
+
+        curves.forEach((curve, i) => {
+            const color = TRACE_COLORS[i % TRACE_COLORS.length];
+
+            if (curve.kind === 'explicit') {
+                const expr = (curve.equation || '').trim();
+                if (!expr) return;
+                const parsed = parseExpressionInput(expr);
+                if (!parsed) { console.warn('[Trace] Could not parse expression:', expr); return; }
+
+                const W = cssW(), H = cssH(), SAMPLES = 400;
+                const points = [];
+                if (parsed.orientation === 'xy') {
+                    const xMin = screenToWorld(0, 0).x, xMax = screenToWorld(W, 0).x;
+                    for (let s = 0; s <= SAMPLES; s++) {
+                        const x = xMin + (s / SAMPLES) * (xMax - xMin);
+                        const yMath = parsed.fn(x);
+                        if (!isFinite(yMath)) continue;
+                        const y = -yMath;
+                        if (worldToScreen(x, y).y < -H * 2 || worldToScreen(x, y).y > H * 3) continue;
+                        points.push({ x, y });
+                    }
+                } else {
+                    const yWorldMin = screenToWorld(0, H).y, yWorldMax = screenToWorld(0, 0).y;
+                    for (let s = 0; s <= SAMPLES; s++) {
+                        const yWorld = yWorldMin + (s / SAMPLES) * (yWorldMax - yWorldMin);
+                        const x = parsed.fn(-yWorld);
+                        if (!isFinite(x)) continue;
+                        if (worldToScreen(x, yWorld).x < -W * 2 || worldToScreen(x, yWorld).x > W * 3) continue;
+                        points.push({ x, y: yWorld });
+                    }
+                }
+                if (points.length < 2) return;
+
+                const stroke = { color, width: 2, points, isPlotted: true, plottedExpr: expr, plottedRaw: expr };
+                normalizeStroke(stroke); resampleStroke(stroke); buildCatmullRomSpline(stroke);
+                classifyCurve(stroke); recognizeExplicitForm(stroke);
+                stroke.explicitForm = {
+                    type: stroke.explicitForm?.type || curve.type || 'plotted',
+                    eq: expr, rmse: stroke.explicitForm?.rmse ?? 0, raw: expr,
+                };
+                buildSnappedPoints(stroke); generateEquationStrings(stroke);
+                state.strokes.push(stroke); added++;
+                return;
+            }
+
+            if (curve.kind === 'implicit') {
+                const cx = Number(curve.cx ?? 0), cy = Number(curve.cy ?? 0);
+                const rx = Math.abs(Number(curve.rx ?? 1)), ry = Math.abs(Number(curve.ry ?? 1));
+                if (!isFinite(cx) || !isFinite(cy) || rx < 1e-6 || ry < 1e-6) return;
+                const points = [];
+                for (let s = 0; s <= 200; s++) {
+                    const theta = (s / 200) * Math.PI * 2;
+                    points.push({ x: cx + rx * Math.cos(theta), y: -(cy + ry * Math.sin(theta)) });
+                }
+                const stroke = { color, width: 2, points };
+                normalizeStroke(stroke); resampleStroke(stroke); buildCatmullRomSpline(stroke);
+                classifyCurve(stroke); recognizeExplicitForm(stroke);
+                buildSnappedPoints(stroke); generateEquationStrings(stroke);
+                state.strokes.push(stroke); added++;
+            }
+        });
+
+        if (added === 0) throw new Error('Detected curves could not be plotted — check the console for details.');
+        updateStrokeCount(); updateHint(); renderEquationPanel(); redraw();
+
+    } catch (err) {
+        console.error('[Draw2Function] traceImageCurves error:', err);
+        const msg = (err.message || '').toLowerCase();
+        const errStr = String(err).toLowerCase();
+        const status = err.status || err.statusCode || err.code || 0;
+        const isNoKey = msg.includes('no gemini api key set');
+        const isInvalidKey = status === 400 || status === 401 ||
+            msg.includes('api_key_invalid') || msg.includes('invalid api key') ||
+            msg.includes('api key not valid') || msg.includes('api_key') ||
+            msg.includes('invalid_api_key') || msg.includes('unauthorized') ||
+            msg.includes('unauthenticated') || errStr.includes('api_key_invalid') ||
+            errStr.includes('invalid_api_key') || errStr.includes('api key') ||
+            errStr.includes('[400]') || errStr.includes('[401]');
+
+        if (!isNoKey) {
+            let toastMsg, toastType;
+            if (isInvalidKey) {
+                toastMsg = 'Invalid API key. Please check your Gemini key in Settings.';
+                toastType = 'error';
+                setTimeout(() => document.getElementById('settings-btn')?.click(), 400);
+            } else if (status === 403 || msg.includes('permission') || msg.includes('forbidden') || msg.includes('quota') || errStr.includes('[403]')) {
+                toastMsg = 'API access denied or quota exceeded. Check your Gemini key permissions.'; toastType = 'error';
+            } else if (status === 429 || msg.includes('rate limit') || msg.includes('resource_exhausted') || msg.includes('too many requests') || errStr.includes('[429]')) {
+                toastMsg = 'Rate limit reached. Wait a moment and try again.'; toastType = 'warning';
+            } else if (status >= 500 || msg.includes('internal') || msg.includes('server error') || msg.includes('unavailable')) {
+                toastMsg = 'Gemini service error. Please try again in a moment.'; toastType = 'warning';
+            } else if (msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('network')) {
+                toastMsg = 'Network error. Check your internet connection and try again.'; toastType = 'warning';
+            } else if (msg.includes('no curves detected')) {
+                toastMsg = 'No curves detected in this image. Try uploading a clearer graph.'; toastType = 'info';
+            } else if (msg.includes('could not be plotted')) {
+                toastMsg = 'Curves were detected but could not be plotted. Check the console for details.'; toastType = 'warning';
+            } else if (msg.includes('json') || msg.includes('parse') || msg.includes('unexpected token')) {
+                toastMsg = 'Unexpected response from Gemini. Please try again.'; toastType = 'warning';
+            } else {
+                toastMsg = 'Curve detection failed: ' + (err.message || 'Unknown error'); toastType = 'error';
+            }
+            showToast(toastMsg, toastType, 6000);
+        }
+    } finally {
+        if (btn) { btn.textContent = 'Trace curves'; btn.disabled = false; }
+    }
+}
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Wire up all UI event listeners and perform initial render.
+ * Called once from app.js after DOM is ready.
+ */
+export function initUI() {
+    // Plot bar
+    if (state.plotBtn) state.plotBtn.addEventListener('click', tryPlot);
+    if (state.plotInput) {
+        state.plotInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); tryPlot(); }
+            if (e.key === 'Escape') closePlotBar();
+        });
+    }
+    if (state.plotCloseBtn) state.plotCloseBtn.addEventListener('click', closePlotBar);
+
+    // Add-function button
+    const addFnBtn = document.getElementById('add-fn-btn');
+    if (addFnBtn) {
+        addFnBtn.addEventListener('click', () => {
+            if (state.plotBar && !state.plotBar.classList.contains('hidden') && state.editingStrokeIndex === null) {
+                closePlotBar();
+            } else {
+                if (state.selectedIndices.size > 0 || state.selectedImageIndex !== null) {
+                    state.selectedIndices.clear(); state.selectedImageIndex = null; state.imageDragState = null;
+                    renderEquationPanel(); renderSelectionPanel(); renderImagePanel(); redraw();
+                }
+                state.editingStrokeIndex = null;
+                document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
+                openPlotBar();
+            }
+        });
+    }
+
+    // Mode buttons
+    if (state.modeDrawBtn) state.modeDrawBtn.addEventListener('click', () => setMode('draw'));
+    if (state.modeEraseBtn) state.modeEraseBtn.addEventListener('click', () => setMode('erase'));
+    if (state.modeCursorBtn) state.modeCursorBtn.addEventListener('click', () => setMode('cursor'));
+    if (state.eraseFullBtn) state.eraseFullBtn.addEventListener('click', () => setEraseMode('full'));
+    if (state.erasePartialBtn) state.erasePartialBtn.addEventListener('click', () => setEraseMode('partial'));
+
+    // Zoom buttons
+    if (state.zoomInBtn) state.zoomInBtn.addEventListener('click', () => applyZoom(ZOOM_STEP, cssW() / 2, cssH() / 2));
+    if (state.zoomOutBtn) state.zoomOutBtn.addEventListener('click', () => applyZoom(1 / ZOOM_STEP, cssW() / 2, cssH() / 2));
+    if (state.zoomResetBtn) state.zoomResetBtn.addEventListener('click', () => {
+        state.scale = Math.min(cssW(), cssH()) / 20;
+        state.xOffset = cssW() / 2;
+        state.yOffset = cssH() / 2;
+        updateZoomDisplay();
+        redraw();
+    });
+
+    // History
+    if (state.undoBtn) {
+        state.undoBtn.addEventListener('click', () => {
+            if (state.undoStack.length === 0) return;
+            const currentSnapshot = { strokes: JSON.parse(JSON.stringify(state.strokes)), images: state.overlayImages.map(serializeImage) };
+            state.redoStack.push(currentSnapshot);
+            if (state.redoStack.length > state.MAX_HISTORY) state.redoStack.shift();
+            const snapshot = state.undoStack.pop();
+            const snapStrokes = Array.isArray(snapshot) ? snapshot : snapshot.strokes;
+            if (state.editingStrokeIndex !== null && state.editingStrokeIndex >= snapStrokes.length) closePlotBar();
+            restoreSnapshot(snapshot);
+            updateHistoryButtons();
+        });
+    }
+
+    if (state.redoBtn) {
+        state.redoBtn.addEventListener('click', () => {
+            if (state.redoStack.length === 0) return;
+            state.undoStack.push({ strokes: JSON.parse(JSON.stringify(state.strokes)), images: state.overlayImages.map(serializeImage) });
+            if (state.undoStack.length > state.MAX_HISTORY) state.undoStack.shift();
+            const snapshot = state.redoStack.pop();
+            const snapStrokes = Array.isArray(snapshot) ? snapshot : snapshot.strokes;
+            if (state.editingStrokeIndex !== null && state.editingStrokeIndex >= snapStrokes.length) closePlotBar();
+            restoreSnapshot(snapshot);
+            updateHistoryButtons();
+        });
+    }
+
+    if (state.clearBtn) {
+        state.clearBtn.addEventListener('click', () => {
+            if (state.strokes.length === 0 && !state.currentStroke && state.overlayImages.length === 0) return;
+            closePlotBar();
+            pushHistory();
+            state.strokes = []; state.currentStroke = null; state.isDrawing = false;
+            state.selectedIndices.clear(); state.selectionDragState = null;
+            state.overlayImages = []; state.selectedImageIndex = null; state.imageDragState = null;
+            updateStrokeCount(); updateHint();
+            renderEquationPanel(); renderSelectionPanel(); renderImagePanel();
+            redraw();
+        });
+    }
+
+    // Export / Import
+    const exportCSVBtn = document.getElementById('export-csv-btn');
+    if (exportCSVBtn) exportCSVBtn.addEventListener('click', exportLastStrokeAsCSV);
+
+    const exportCanvasBtn = document.getElementById('export-canvas-btn');
+    if (exportCanvasBtn) exportCanvasBtn.addEventListener('click', exportCanvas);
+
+    const importCanvasBtn = document.getElementById('import-canvas-btn');
+    const importCanvasInput = document.getElementById('import-canvas-input');
+    if (importCanvasBtn && importCanvasInput) {
+        importCanvasBtn.addEventListener('click', () => {
+            importCanvasInput.click();
+        });
+        importCanvasInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) importCanvas(file);
+            e.target.value = '';
+        });
+    }
+
+    // CSV upload
+    if (state.csvUploadBtn && state.csvFileInput) {
+        state.csvUploadBtn.addEventListener('click', () => state.csvFileInput.click());
+        state.csvFileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const lines = event.target.result.split('\n');
+                const points = [];
+                for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (!trimmed) continue;
+                    const parts = trimmed.split(',');
+                    if (parts.length < 2) continue;
+                    const x = parseFloat(parts[0]), y = parseFloat(parts[1]);
+                    if (!isFinite(x) || !isFinite(y)) continue;
+                    points.push({ x, y: -y });
+                }
+                if (points.length === 0) {
+                    console.warn('[Draw2Function] CSV: no valid finite numeric points found.');
+                    e.target.value = '';
+                    return;
+                }
+                pushHistory();
+                const csvStroke = { color: state.activeColor, width: state.brushWidth, points, isCSV: true };
+                normalizeStroke(csvStroke);
+                buildCSVSamples(csvStroke);
+                buildCatmullRomSpline(csvStroke);
+                assertSplineInterpolates(csvStroke);
+                classifyCurve(csvStroke);
+                recognizeExplicitForm(csvStroke);
+                buildSnappedPoints(csvStroke);
+                generateEquationStrings(csvStroke);
+                state.strokes.push(csvStroke);
+                updateStrokeCount(); updateHint(); renderEquationPanel(); redraw();
+                e.target.value = '';
+            };
+            reader.readAsText(file);
+        });
+    }
+
+    // Color picker
+    if (state.colorPicker) {
+        state.colorPicker.addEventListener('input', (e) => {
+            if (state.activeDotForColorPicker) {
+                state.activeDotForColorPicker.dataset.color = e.target.value;
+                state.activeDotForColorPicker.style.background = e.target.value;
+                setActiveColor(e.target.value);
+            } else {
+                setActiveColor(e.target.value);
+            }
+        });
+        state.colorPicker.addEventListener('change', () => { state.activeDotForColorPicker = null; });
+    }
+
+    state.paletteDots.forEach(dot => {
+        dot.addEventListener('click', () => setActiveColor(dot.dataset.color));
+        dot.addEventListener('dblclick', () => {
+            state.isPickingColor = true;
+            state.activeDotForColorPicker = dot;
+            state.colorPicker.click();
+        });
+    });
+
+    if (state.colorBtn && state.palette) {
+        state.colorBtn.addEventListener('click', (e) => {
+            if (e.target.closest('.flyout-panel')) return;
+            state.palette.classList.toggle('visible');
+            if (state.brushControl) state.brushControl.classList.remove('visible');
+        });
+    }
+    if (state.brushBtn && state.brushControl) {
+        state.brushBtn.addEventListener('click', (e) => {
+            if (e.target.closest('.flyout-panel')) return;
+            state.brushControl.classList.toggle('visible');
+            if (state.palette) state.palette.classList.remove('visible');
+        });
+    }
+    document.addEventListener('click', (e) => {
+        if (state.palette && state.colorBtn && !state.colorBtn.contains(e.target)) { state.isPickingColor = false; state.palette.classList.remove('visible'); }
+        if (state.brushControl && state.brushBtn && !state.brushBtn.contains(e.target)) state.brushControl.classList.remove('visible');
+    });
+
+    if (state.brushSlider) {
+        state.brushSlider.addEventListener('input', (e) => {
+            state.brushWidth = Number(e.target.value);
+            const circle = document.getElementById('brush-icon-circle');
+            if (circle) circle.setAttribute('r', Math.min(8, Math.max(1.5, state.brushWidth / 2)));
+        });
+    }
+
+    // Selection panel controls
+    const selBrushSize = document.getElementById('sel-brush-size');
+    const selBrushValue = document.getElementById('sel-brush-value');
+    const selDeleteBtn = document.getElementById('sel-delete-btn');
+    const selColorCustomBtn = document.getElementById('sel-color-custom-btn');
+    const selColorPickerEl = document.getElementById('sel-color-picker');
+
+    if (selBrushSize) {
+        let _selWidthPending = false;
+        selBrushSize.addEventListener('input', () => {
+            const w = Number(selBrushSize.value);
+            if (selBrushValue) selBrushValue.textContent = `${w}px`;
+            if (!_selWidthPending) { pushHistory(); _selWidthPending = true; }
+            for (const idx of state.selectedIndices) { if (state.strokes[idx]) state.strokes[idx].width = w; }
+            redraw();
+        });
+        selBrushSize.addEventListener('change', () => { _selWidthPending = false; });
+    }
+    if (selDeleteBtn) {
+        selDeleteBtn.addEventListener('click', () => {
+            if (state.selectedIndices.size === 0) return;
+            pushHistory();
+            [...state.selectedIndices].sort((a, b) => b - a).forEach(idx => state.strokes.splice(idx, 1));
+            state.selectedIndices.clear(); state.selectionDragState = null;
+            updateStrokeCount(); updateHint();
+            renderEquationPanel(); renderSelectionPanel(); redraw();
+        });
+    }
+    if (selColorCustomBtn && selColorPickerEl) {
+        selColorCustomBtn.addEventListener('click', () => selColorPickerEl.click());
+        selColorPickerEl.addEventListener('input', (e) => {
+            applyColorToSelection(e.target.value);
+            updateSelectionSwatchActive(e.target.value);
+        });
+    }
+
+    // Image upload
+    const imgUploadBtn = document.getElementById('img-upload-btn');
+    const imgFileInput = document.getElementById('img-file-input');
+    if (imgUploadBtn && imgFileInput) {
+        imgUploadBtn.addEventListener('click', () => imgFileInput.click());
+        imgFileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (evt) => {
+                const src = evt.target.result;
+                const img = new Image();
+                img.onload = () => {
+                    pushHistory();
+                    const wW = 20, wH = wW * (img.naturalHeight / img.naturalWidth);
+                    const wX = screenToWorld(cssW() / 2, cssH() / 2).x - wW / 2;
+                    const wY = screenToWorld(cssW() / 2, cssH() / 2).y - wH / 2;
+                    state.overlayImages.push({ id: newImgId(), img, src, worldX: wX, worldY: wY, worldW: wW, worldH: wH, opacity: 1.0 });
+                    state.selectedImageIndex = state.overlayImages.length - 1;
+                    setMode('cursor');
+                    markInteracted();
+                    renderImagePanel();
+                    redraw();
+                };
+                img.src = src;
+            };
+            reader.readAsDataURL(file);
+            e.target.value = '';
+        });
+    }
+
+    // Image panel controls
+    const imgOpacitySlider = document.getElementById('img-opacity-slider');
+    const imgOpacityLabel = document.getElementById('img-opacity-value');
+    const imgDeleteBtn = document.getElementById('img-delete-btn');
+    const imgTraceBtn = document.getElementById('img-trace-btn');
+    let _opacityPending = false;
+
+    if (imgOpacitySlider) {
+        imgOpacitySlider.addEventListener('input', () => {
+            const oi = state.overlayImages[state.selectedImageIndex];
+            if (!oi) return;
+            if (!_opacityPending) { pushHistory(); _opacityPending = true; }
+            oi.opacity = Number(imgOpacitySlider.value) / 100;
+            if (imgOpacityLabel) imgOpacityLabel.textContent = `${imgOpacitySlider.value}%`;
+            redraw();
+        });
+        imgOpacitySlider.addEventListener('change', () => { _opacityPending = false; });
+    }
+    if (imgDeleteBtn) {
+        imgDeleteBtn.addEventListener('click', () => {
+            if (state.selectedImageIndex === null || !state.overlayImages[state.selectedImageIndex]) return;
+            pushHistory();
+            state.overlayImages.splice(state.selectedImageIndex, 1);
+            state.selectedImageIndex = null; state.imageDragState = null;
+            renderImagePanel(); redraw();
+        });
+    }
+    if (imgTraceBtn) imgTraceBtn.addEventListener('click', traceImageCurves);
+
+    // Pane resizer
+    const SOFT_COLLAPSE_THRESHOLD = 150;
+    const HARD_COLLAPSE_THRESHOLD = 60;
+    let isResizingPane = false;
+
+    if (state.paneResizer && state.leftPane) {
+        state.paneResizer.addEventListener('pointerdown', (e) => {
+            isResizingPane = true;
+            state.paneResizer.setPointerCapture(e.pointerId);
+            document.body.style.cursor = 'col-resize';
+            document.body.style.userSelect = 'none';
+            state.leftPane.style.transition = 'none';
+            state.paneResizer.classList.add('dragging');
+        });
+        state.paneResizer.addEventListener('pointermove', (e) => {
+            if (!isResizingPane) return;
+            const maxW = window.innerWidth - 60;
+            const newWidth = Math.min(Math.max(e.clientX, 0), maxW);
+            if (newWidth <= HARD_COLLAPSE_THRESHOLD) {
+                state.leftPane.style.transition = 'width 0.25s ease';
+                state.leftPaneContainer.classList.add('collapsed');
+                state.leftPane.style.width = '0px';
+                isResizingPane = false;
+                state.paneResizer.releasePointerCapture(e.pointerId);
+                document.body.style.cursor = '';
+                document.body.style.userSelect = '';
+                state.paneResizer.classList.remove('dragging');
+                setTimeout(() => { state.leftPane.style.transition = ''; }, 250);
+            } else {
+                state.leftPane.style.width = newWidth + 'px';
+            }
+        });
+        const stopResize = (e) => {
+            if (!isResizingPane) return;
+            isResizingPane = false;
+            state.paneResizer.releasePointerCapture(e.pointerId);
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
+            state.paneResizer.classList.remove('dragging');
+            if (state.leftPane.getBoundingClientRect().width < SOFT_COLLAPSE_THRESHOLD) {
+                state.leftPane.style.transition = 'width 0.3s ease';
+                state.leftPaneContainer.classList.add('collapsed');
+                state.leftPane.style.width = '0px';
+                setTimeout(() => { state.leftPane.style.transition = ''; }, 300);
+            } else {
+                state.leftPane.style.transition = '';
+            }
+        };
+        state.paneResizer.addEventListener('pointerup', stopResize);
+        state.paneResizer.addEventListener('pointercancel', stopResize);
+    }
+
+    state.toggleBtn.addEventListener('click', () => {
+        state.leftPaneContainer.classList.remove('collapsed');
+        state.leftPane.style.transition = 'width 0.3s ease';
+        state.leftPane.style.width = '280px';
+        setTimeout(() => { state.leftPane.style.transition = ''; }, 300);
+    });
+
+    // Settings modal
+    const modal = document.getElementById('settings-modal');
+    const settingsBtn = document.getElementById('settings-btn');
+    const settingsClose = document.getElementById('settings-close');
+    const keyInput = document.getElementById('gemini-key-input');
+    const keySaveBtn = document.getElementById('gemini-key-save');
+
+    if (modal && settingsBtn) {
+        keyInput.value = '';
+        settingsBtn.addEventListener('click', () => {
+            keyInput.value = '';
+            modal.classList.remove('hidden');
+            modal.style.display = 'flex';
+            setTimeout(() => keyInput.focus(), 50);
+        });
+        const closeModal = () => { modal.classList.add('hidden'); modal.style.display = ''; };
+        settingsClose.addEventListener('click', closeModal);
+        modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+        keySaveBtn.addEventListener('click', () => {
+            const key = keyInput.value.trim();
+            if (key) {
+                sessionStorage.setItem('gemini_api_key', key);
+                keyInput.value = '';
+                closeModal();
+                showToast('API key saved for this session.', 'success');
+            } else {
+                keyInput.style.borderColor = 'rgba(178,34,34,0.6)';
+                setTimeout(() => { keyInput.style.borderColor = ''; }, 1200);
+                showToast('Please enter a valid API key.', 'warning');
+            }
+        });
+        keyInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') keySaveBtn.click(); });
+    }
+
+    // Global click: deselect on click outside
+    document.addEventListener('click', (e) => {
+        const isPlotBar = e.target.closest('#plot-bar');
+        const isEqCard = e.target.closest('.eq-card');
+        const isCanvas = e.target.closest('#drawing-canvas');
+        const isCanvasStrokeHit = isCanvas && state.mode === 'cursor' && (() => {
+            const sp = { x: e.clientX - state.canvas.getBoundingClientRect().left, y: e.clientY - state.canvas.getBoundingClientRect().top };
+            return findStrokeAtScreenPoint(sp.x, sp.y) !== -1;
+        })();
+
+        if (!isPlotBar && !isEqCard && !e.target.closest('#add-fn-btn') && !state.plotBar.classList.contains('hidden') && !isCanvasStrokeHit) {
+            clearTimeout(state._selPanelRevealTimer);
+            state._selPanelRevealTimer = setTimeout(() => {
+                if (!state._isDoubleClickPending) closePlotBar();
+            }, 220);
+        }
+
+        if (isEqCard || isCanvas || e.target.closest('.toolbar') || isPlotBar || e.target.closest('button')) return;
+
+        let cleared = false;
+        if (state.selectedIndices.size > 0 || state.selectedImageIndex !== null) {
+            state.selectedIndices.clear(); state.selectedImageIndex = null; state.imageDragState = null;
+            cleared = true;
+        }
+        if (cleared) { renderEquationPanel(); renderSelectionPanel(); renderImagePanel(); redraw(); }
+    });
+
+    // Shortcuts popup
+    const shortcutsPopup = document.getElementById('shortcuts-popup');
+    const shortcutsClose = document.getElementById('shortcuts-close');
+    const appNameChip = document.getElementById('app-name-chip');
+    if (appNameChip && shortcutsPopup && shortcutsClose) {
+        appNameChip.style.cursor = 'pointer';
+        appNameChip.addEventListener('click', (e) => {
+            if (e.target.closest('#shortcuts-popup')) return;
+            e.stopPropagation();
+            shortcutsPopup.classList.toggle('hidden');
+        });
+        shortcutsClose.addEventListener('click', (e) => { e.stopPropagation(); shortcutsPopup.classList.add('hidden'); });
+        document.addEventListener('click', (e) => { if (!appNameChip.contains(e.target)) shortcutsPopup.classList.add('hidden'); });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') shortcutsPopup.classList.add('hidden'); });
+    }
+}
