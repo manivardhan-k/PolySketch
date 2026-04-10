@@ -13,6 +13,7 @@
  */
 
 import { state, newImgId } from './state.js';
+import * as mathjs from 'https://esm.sh/mathjs@13';
 
 import {
     normalizeStroke,
@@ -847,7 +848,7 @@ function _buildEqCard(stroke, idx) {
         clearTimeout(state._selPanelRevealTimer);
         state._selPanelRevealTimer = setTimeout(() => {
             if (!state._isDoubleClickPending) {
-                if (!state.plotBar.classList.contains('hidden') && state.editingStrokeIndex !== idx) closePlotBar();
+                if (!state.plotBar.classList.contains('hidden')) closePlotBar();
                 renderSelectionPanel();
             }
         }, 220);
@@ -926,8 +927,44 @@ function _getEditExpr(stroke) {
 // ─── Plot Bar ─────────────────────────────────────────────────────────────────
 
 /**
+ * Compile a mathjs expression string into a fast JS function of one variable.
+ * Returns the function or null on failure.
+ * varName: 'x' or 'y'
+ */
+function _compileMathExpr(exprStr, varName) {
+    try {
+        const scope = { x: 0, y: 0 };
+        const compiled = mathjs.compile(exprStr);
+        // Validate it evaluates to a number
+        scope[varName] = 1;
+        const test = compiled.evaluate(scope);
+        if (typeof test !== 'number' && !mathjs.isUnit(test)) return null;
+        return (v) => {
+            scope[varName] = v;
+            try {
+                const r = compiled.evaluate(scope);
+                return typeof r === 'number' ? r : NaN;
+            } catch { return NaN; }
+        };
+    } catch { return null; }
+}
+
+/**
+ * Prettify a mathjs expression for display: unicode superscripts, · for *, π for pi.
+ */
+function _prettifyExpr(s) {
+    const SUP = { '2': '\u00b2', '3': '\u00b3', '4': '\u2074', '5': '\u2075', '6': '\u2076', '7': '\u2077', '8': '\u2078', '9': '\u2079' };
+    return s
+        .replace(/\^([2-9])(?!\d)/g, (_, n) => SUP[n] || ('^' + n))
+        .replace(/\*/g, '\u00b7')
+        .replace(/\bpi\b/gi, '\u03c0')
+        .trim();
+}
+
+/**
  * Parse a user-entered function string into { orientation, fn }.
  * Accepts "y = expr" or "x = expr". Returns null on failure.
+ * Uses mathjs for robust parsing: handles sinx, 2x, |x|, log2(x), etc.
  */
 export function parseExpressionInput(raw) {
     const str = raw.trim();
@@ -936,10 +973,9 @@ export function parseExpressionInput(raw) {
     const yMatch = str.match(/^y\s*=\s*(.+)$/i);
     const xMatch = str.match(/^x\s*=\s*(.+)$/i);
 
-    if (yMatch) { orientation = 'xy'; exprStr = yMatch[1]; }
-    else if (xMatch) { orientation = 'yx'; exprStr = xMatch[1]; }
+    if (yMatch) { orientation = 'xy'; exprStr = yMatch[1].trim(); }
+    else if (xMatch) { orientation = 'yx'; exprStr = xMatch[1].trim(); }
     else {
-        // Before falling back to y = expr, try implicit f(x,y) = g(x,y)
         if (str.includes('=')) {
             const imp = _parseImplicitEquation(str);
             if (imp) return imp;
@@ -947,39 +983,14 @@ export function parseExpressionInput(raw) {
         orientation = 'xy'; exprStr = str;
     }
 
-    let e = exprStr
-        .replace(/\^/g, '**')
-        .replace(/\b(sin|cos|tan|sqrt|abs|log|ln)\s*(?!\()([xy]|\d+\.?\d*|pi\b|e\b)/g, '$1($2)')
-        .replace(/\bpi\b/gi, '(' + Math.PI + ')')
-        .replace(/\be\b/g, '(' + Math.E + ')')
-        .replace(/\bsin\b/g, 'Math.sin')
-        .replace(/\bcos\b/g, 'Math.cos')
-        .replace(/\btan\b/g, 'Math.tan')
-        .replace(/\bsqrt\b/g, 'Math.sqrt')
-        .replace(/\babs\b/g, 'Math.abs')
-        .replace(/\blog\b/g, 'Math.log10')
-        .replace(/\bln\b/g, 'Math.log')
-        .replace(/(\d)(x|y)/g, '$1*$2')
-        .replace(/(\d)\(/g, '$1*(')
-        .replace(/\)(x|y|\d)/g, ')*$1');
-
     const varName = orientation === 'xy' ? 'x' : 'y';
-    try {
-        // eslint-disable-next-line no-new-func
-        const fn = new Function(varName, `"use strict"; try { return (${e}); } catch(e) { return NaN; }`);
-        if (typeof fn(1) !== 'number') return null;
+    const fn = _compileMathExpr(exprStr, varName);
+    if (!fn) return null;
 
-        const prefix = orientation === 'xy' ? 'y = ' : 'x = ';
-        const prettyExprStr = exprStr
-            .replace(/\b(sin|cos|tan|sqrt|abs|log|ln)\s*(?!\()([xy]|\d+\.?\d*|pi\b|e\b)/g, '$1($2)')
-            .replace(/\bpi\b/gi, '\u03c0');
-        const cleanedExpr = cleanDisplayExpression(prettyExprStr);
-        const formatted = prefix + cleanedExpr;
+    const prefix = orientation === 'xy' ? 'y = ' : 'x = ';
+    const formatted = prefix + _prettifyExpr(cleanDisplayExpression(exprStr));
 
-        return { orientation, fn, raw: str, formatted };
-    } catch {
-        return null;
-    }
+    return { orientation, fn, raw: str, formatted };
 }
 
 /**
@@ -1033,49 +1044,33 @@ export function cleanDisplayExpression(raw) {
 // ─── Implicit Equation Engine ─────────────────────────────────────────────────
 
 /**
- * Normalise a raw expression string for use inside `new Function`.
- * Handles: ^, pi, e, trig/math functions, implicit multiplication.
- * (Same transformations as the explicit parser — extracted here so both share them.)
+ * Compile a two-variable mathjs expression into a fast F(x,y) function.
+ * Returns the function or null on failure.
  */
-function _normalizeForEval(s) {
-    return s
-        .replace(/\^/g, '**')
-        .replace(/\b(sin|cos|tan|sqrt|abs|log|ln)\s*(?!\()([xy]|\d+\.?\d*|pi\b|e\b)/g, '$1($2)')
-        .replace(/\bpi\b/gi, `(${Math.PI})`)
-        .replace(/\be\b/g, `(${Math.E})`)
-        .replace(/\bsin\b/g, 'Math.sin')
-        .replace(/\bcos\b/g, 'Math.cos')
-        .replace(/\btan\b/g, 'Math.tan')
-        .replace(/\bsqrt\b/g, 'Math.sqrt')
-        .replace(/\babs\b/g, 'Math.abs')
-        .replace(/\blog\b/g, 'Math.log10')
-        .replace(/\bln\b/g, 'Math.log')
-        .replace(/(\d)(x|y)/g, '$1*$2')
-        .replace(/(\d)\(/g, '$1*(')
-        .replace(/\)(x|y|\d)/g, ')*$1');
-}
-
-/**
- * Prettify a raw expression for display: replace ^ with Unicode superscripts,
- * * with ·, pi with π, etc.
- */
-function _prettifyExpr(s) {
-    const SUP = { '2': '\u00b2', '3': '\u00b3', '4': '\u2074', '5': '\u2075', '6': '\u2076', '7': '\u2077', '8': '\u2078', '9': '\u2079' };
-    return s
-        .replace(/\b(sin|cos|tan|sqrt|abs|log|ln)\s*(?!\()([xy]|\d+\.?\d*|pi\b|e\b)/g, '$1($2)')
-        .replace(/\*\*/g, '^')
-        .replace(/\^([2-9])(?!\d)/g, (_, n) => SUP[n] || ('^' + n))
-        .replace(/\*/g, '\u00b7')
-        .replace(/\bpi\b/gi, '\u03c0')
-        .trim();
+function _compileImplicitFn(lhsStr, rhsStr) {
+    try {
+        const scope = { x: 0, y: 0 };
+        const lhsC = mathjs.compile(lhsStr);
+        const rhsC = mathjs.compile(rhsStr);
+        // Validate
+        const test = lhsC.evaluate(scope) - rhsC.evaluate(scope);
+        if (!isFinite(test) && !isNaN(test)) return null;
+        return (x, y) => {
+            scope.x = x; scope.y = y;
+            try {
+                const l = lhsC.evaluate(scope);
+                const r = rhsC.evaluate(scope);
+                if (typeof l !== 'number' || typeof r !== 'number') return NaN;
+                return l - r;
+            } catch { return NaN; }
+        };
+    } catch { return null; }
 }
 
 /**
  * Try to parse an implicit equation "lhs = rhs" where both sides can contain x and y.
  * Returns { type:'implicit', fn:(x_math,y_math)=>number, raw, formatted } or null.
- *
- * The returned fn evaluates F(x,y) = lhs(x,y) − rhs(x,y); the curve is where F = 0.
- * Both x and y are passed in math convention (y positive = up).
+ * Uses mathjs — handles sinx, 2x, |x|, log2(x), abs(), etc.
  */
 function _parseImplicitEquation(str) {
     // Locate the first '=' not inside parentheses
@@ -1091,18 +1086,11 @@ function _parseImplicitEquation(str) {
     const rhs = str.slice(eqIdx + 1).trim();
     if (!lhs || !rhs) return null;
 
-    try {
-        // eslint-disable-next-line no-new-func
-        const fn = new Function('x', 'y',
-            `"use strict"; try { return (${_normalizeForEval(lhs)}) - (${_normalizeForEval(rhs)}); } catch(e) { return NaN; }`
-        );
-        if (typeof fn(0, 0) !== 'number') return null;
+    const fn = _compileImplicitFn(lhs, rhs);
+    if (!fn) return null;
 
-        const formatted = `${_prettifyExpr(lhs)} = ${_prettifyExpr(rhs)}`;
-        return { type: 'implicit', fn, raw: str, formatted };
-    } catch {
-        return null;
-    }
+    const formatted = `${_prettifyExpr(lhs)} = ${_prettifyExpr(rhs)}`;
+    return { type: 'implicit', fn, raw: str, formatted };
 }
 
 /**
@@ -1130,11 +1118,15 @@ function buildImplicitStrokes(parsed, color, width, style) {
     const dy = (yMax - yMin) / ROWS;
 
     // ── 1. Sample F on a (ROWS+1) × (COLS+1) grid ───────────────────────────
+    // Singularity threshold: discard values that are unreasonably large
+    // (avoids spurious zero-crossings near poles like 1/x at x=0)
+    const SINGULARITY_THRESH = 1e6;
     const vals = new Float64Array((ROWS + 1) * (COLS + 1));
     for (let r = 0; r <= ROWS; r++) {
         const yMath = -(yMin + r * dy);   // flip world y → math y
         for (let c = 0; c <= COLS; c++) {
-            vals[r * (COLS + 1) + c] = fn(xMin + c * dx, yMath);
+            const v = fn(xMin + c * dx, yMath);
+            vals[r * (COLS + 1) + c] = (isFinite(v) && Math.abs(v) < SINGULARITY_THRESH) ? v : NaN;
         }
     }
 
@@ -1144,12 +1136,40 @@ function buildImplicitStrokes(parsed, color, width, style) {
     const VB = (ROWS + 1) * COLS;
     const crossPt = new Map();
 
+    // Bisect along an edge to refine the zero crossing (3 iterations ~ 12.5% of cell)
+    function refineHoriz(r, c, t0) {
+        const yMath = -(yMin + r * dy);
+        let lo = 0, hi = 1, t = t0;
+        for (let iter = 0; iter < 4; iter++) {
+            const mid = (lo + hi) / 2;
+            const vm = fn(xMin + (c + mid) * dx, yMath);
+            if (!isFinite(vm) || Math.abs(vm) >= SINGULARITY_THRESH) break;
+            const v0 = fn(xMin + (c + lo) * dx, yMath);
+            if ((v0 > 0) !== (vm > 0)) { hi = mid; } else { lo = mid; }
+            t = mid;
+        }
+        return t;
+    }
+    function refineVert(r, c, t0) {
+        const xW = xMin + c * dx;
+        let lo = 0, hi = 1, t = t0;
+        for (let iter = 0; iter < 4; iter++) {
+            const mid = (lo + hi) / 2;
+            const vm = fn(xW, -(yMin + (r + mid) * dy));
+            if (!isFinite(vm) || Math.abs(vm) >= SINGULARITY_THRESH) break;
+            const v0 = fn(xW, -(yMin + (r + lo) * dy));
+            if ((v0 > 0) !== (vm > 0)) { hi = mid; } else { lo = mid; }
+            t = mid;
+        }
+        return t;
+    }
+
     for (let r = 0; r <= ROWS; r++) {
         for (let c = 0; c < COLS; c++) {
             const v0 = vals[r * (COLS + 1) + c];
             const v1 = vals[r * (COLS + 1) + c + 1];
-            if (isFinite(v0) && isFinite(v1) && v0 !== v1 && (v0 > 0) !== (v1 > 0)) {
-                const t = v0 / (v0 - v1);
+            if (isFinite(v0) && isFinite(v1) && (v0 > 0) !== (v1 > 0)) {
+                const t = refineHoriz(r, c, v0 / (v0 - v1));
                 crossPt.set(r * COLS + c, { x: xMin + (c + t) * dx, y: yMin + r * dy });
             }
         }
@@ -1158,8 +1178,8 @@ function buildImplicitStrokes(parsed, color, width, style) {
         for (let c = 0; c <= COLS; c++) {
             const v0 = vals[r * (COLS + 1) + c];
             const v1 = vals[(r + 1) * (COLS + 1) + c];
-            if (isFinite(v0) && isFinite(v1) && v0 !== v1 && (v0 > 0) !== (v1 > 0)) {
-                const t = v0 / (v0 - v1);
+            if (isFinite(v0) && isFinite(v1) && (v0 > 0) !== (v1 > 0)) {
+                const t = refineVert(r, c, v0 / (v0 - v1));
                 crossPt.set(VB + r * (COLS + 1) + c, { x: xMin + c * dx, y: yMin + (r + t) * dy });
             }
         }
@@ -1194,8 +1214,12 @@ function buildImplicitStrokes(parsed, color, width, style) {
     if (segs.length === 0) return [];
 
     // ── 4. Chain segments into ordered paths with an O(n) hash-map walk ──────
-    const PREC = 8;
-    const ptKey = p => `${p.x.toFixed(PREC)},${p.y.toFixed(PREC)}`;
+    // Use integer grid indices as keys instead of float strings — exact, no precision loss
+    const ptKey = p => {
+        const ci = Math.round((p.x - xMin) / dx);
+        const ri = Math.round((p.y - yMin) / dy);
+        return `${ci},${ri}`;
+    };
     const adj = new Map();
     for (let i = 0; i < segs.length; i++) {
         const ka = ptKey(segs[i][0]), kb = ptKey(segs[i][1]);
@@ -1258,30 +1282,65 @@ function buildImplicitStrokes(parsed, color, width, style) {
  * Returns the stroke or null if too few valid points were produced.
  */
 export function buildPlottedStroke(parsed, color, width, style) {
-    const W = cssW(), H = cssH(), SAMPLES = 400;
+    const W = cssW(), H = cssH();
     const points = [];
+
+    // Adaptive sampling: start with coarse grid, subdivide where curvature is high
+    function adaptiveSample(getPoint, tMin, tMax, maxDepth) {
+        const pts = [];
+        function subdivide(t0, p0, t2, p2, depth) {
+            const t1 = (t0 + t2) / 2;
+            const p1 = getPoint(t1);
+            if (!p1) { pts.push(p0); return; }
+            if (depth >= maxDepth) { pts.push(p0); return; }
+            // Check if midpoint is close to the chord — if not, subdivide
+            const mx = (p0.x + p2.x) / 2;
+            const my = (p0.y + p2.y) / 2;
+            const dist2 = (p1.x - mx) ** 2 + (p1.y - my) ** 2;
+            if (dist2 > 0.01) { // 0.1 world units threshold
+                subdivide(t0, p0, t1, p1, depth + 1);
+                subdivide(t1, p1, t2, p2, depth + 1);
+            } else {
+                pts.push(p0);
+            }
+        }
+        const COARSE = 200;
+        const coarse = [];
+        for (let i = 0; i <= COARSE; i++) {
+            const t = tMin + (i / COARSE) * (tMax - tMin);
+            const p = getPoint(t);
+            if (p) coarse.push({ t, p });
+        }
+        for (let i = 0; i < coarse.length - 1; i++) {
+            subdivide(coarse[i].t, coarse[i].p, coarse[i + 1].t, coarse[i + 1].p, 0);
+        }
+        if (coarse.length > 0) pts.push(coarse[coarse.length - 1].p);
+        return pts;
+    }
 
     if (parsed.orientation === 'xy') {
         const xMin = screenToWorld(0, 0).x;
         const xMax = screenToWorld(W, 0).x;
-        for (let i = 0; i <= SAMPLES; i++) {
-            const x = xMin + (i / SAMPLES) * (xMax - xMin);
+        const getPoint = (x) => {
             const yMath = parsed.fn(x);
-            if (!isFinite(yMath)) continue;
+            if (!isFinite(yMath)) return null;
             const y = -yMath;
-            if (worldToScreen(x, y).y < -H * 2 || worldToScreen(x, y).y > H * 3) continue;
-            points.push({ x, y });
-        }
+            const s = worldToScreen(x, y);
+            if (s.y < -H * 2 || s.y > H * 3) return null;
+            return { x, y };
+        };
+        points.push(...adaptiveSample(getPoint, xMin, xMax, 6));
     } else {
         const yWorldMin = screenToWorld(0, H).y;
         const yWorldMax = screenToWorld(0, 0).y;
-        for (let i = 0; i <= SAMPLES; i++) {
-            const yWorld = yWorldMin + (i / SAMPLES) * (yWorldMax - yWorldMin);
+        const getPoint = (yWorld) => {
             const x = parsed.fn(-yWorld);
-            if (!isFinite(x)) continue;
-            if (worldToScreen(x, yWorld).x < -W * 2 || worldToScreen(x, yWorld).x > W * 3) continue;
-            points.push({ x, y: yWorld });
-        }
+            if (!isFinite(x)) return null;
+            const s = worldToScreen(x, yWorld);
+            if (s.x < -W * 2 || s.x > W * 3) return null;
+            return { x, y: yWorld };
+        };
+        points.push(...adaptiveSample(getPoint, yWorldMin, yWorldMax, 6));
     }
 
     if (points.length < 2) return null;
@@ -1463,6 +1522,7 @@ export function tryPlot() {
         });
 
         state.editingStrokeIndex = null;
+        closePlotBar();
         updateStrokeCount();
         markInteracted();
         updateHint();
@@ -1479,6 +1539,7 @@ export function tryPlot() {
         return;
     }
     commitPlottedStroke(stroke);
+    closePlotBar();
 }
 
 // ─── Import / Export ──────────────────────────────────────────────────────────

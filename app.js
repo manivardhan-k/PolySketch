@@ -270,7 +270,7 @@ function initCanvasListeners() {
 			clearTimeout(state._selPanelRevealTimer);
 			state._selPanelRevealTimer = setTimeout(() => {
 				if (!state._isDoubleClickPending) {
-					if (!state.plotBar.classList.contains('hidden') && state.editingStrokeIndex !== hitIdx) closePlotBar();
+					if (!state.plotBar.classList.contains('hidden')) closePlotBar();
 					renderSelectionPanel();
 				}
 			}, 220);

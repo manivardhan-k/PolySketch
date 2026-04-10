@@ -148,17 +148,14 @@ export function normalizeStroke(stroke) {
     const minD2 = MIN_NORMALIZED_DIST * MIN_NORMALIZED_DIST;
     const out = [valid[0]];
 
-    for (let i = 1; i < valid.length - 1; i++) {
+    for (let i = 1; i < valid.length; i++) {
         const prev = out[out.length - 1];
         const dx = valid[i].x - prev.x;
         const dy = valid[i].y - prev.y;
-        if (dx * dx + dy * dy >= minD2) {
+        const isLast = i === valid.length - 1;
+        if (dx * dx + dy * dy >= minD2 || isLast) {
             out.push(valid[i]);
         }
-    }
-
-    if (valid.length > 1) {
-        out.push(valid[valid.length - 1]);
     }
 
     stroke.normalizedPoints = out;
@@ -504,7 +501,15 @@ export function classifyCurve(stroke) {
     const pN = samples[samples.length - 1];
     const endDist = Math.hypot(pN.x - p0.x, pN.y - p0.y);
 
-    if (endDist < CLOSED_LOOP_DIST) {
+    const xVals = samples.map(p => p.x);
+    const yVals = samples.map(p => p.y);
+    const bbox = Math.max(
+        Math.max(...xVals) - Math.min(...xVals),
+        Math.max(...yVals) - Math.min(...yVals),
+        1
+    );
+    const closedThresh = Math.max(0.5, 0.04 * bbox);
+    if (endDist < closedThresh) {
         stroke.curveType = 'closed';
         return;
     }
@@ -586,15 +591,17 @@ export function fitParametricPolynomial(stroke) {
 // ─── Step 3.2: Equation String Formatting ────────────────────────────────────
 
 export const COEFF_EPSILON = 0.0005;
-export const COEFF_DECIMALS = 1;
+export const COEFF_DECIMALS = 2;
 export const SUPERSCRIPTS = ['', '', '\u00b2', '\u00b3', '\u2074', '\u2075', '\u2076', '\u2077', '\u2078'];
 
 /**
- * Format a number for explicit equation display: up to 1 decimal, no trailing zeros.
+ * Format a number for explicit equation display: rounded to tenths (1 decimal place).
+ * Whole numbers show without decimal (e.g. 2 not 2.0).
  */
 export function fmtN(v) {
-    if (Math.abs(v) < 0.001) return '0';
-    return parseFloat(v.toFixed(1)).toString();
+    if (Math.abs(v) < 0.005) return '0';
+    const rounded = Math.round(v * 100) / 100;
+    return parseFloat(rounded.toFixed(2)).toString();
 }
 
 /**
@@ -686,12 +693,12 @@ export function generateEquationStrings(stroke) {
     const ayFlipped = seg.ay.map(c => -c);
 
     const note = spline.segments.length === 1
-        ? 'u \u2208 [0, 1]'
-        : `seg ${midIdx + 1}\u202f/\u202f${spline.segments.length}  \u00b7  u \u2208 [0, 1]`;
+        ? 't \u2208 [0, 1]'
+        : `seg ${midIdx + 1}\u202f/\u202f${spline.segments.length}  \u00b7  t \u2208 [0, 1]`;
 
     stroke.equationStrings = {
-        x: formatPolynomial('x(u)', seg.ax),
-        y: formatPolynomial('y(u)', ayFlipped),
+        x: formatPolynomial('x(t)', seg.ax),
+        y: formatPolynomial('y(t)', ayFlipped),
         note,
     };
 }
@@ -709,8 +716,29 @@ export function generateEquationStrings(stroke) {
 export function recognizeExplicitForm(stroke) {
     stroke.explicitForm = null;
 
-    const pts = getWorldPoints(stroke);
-    if (pts.length < 3) return;
+    // For exact point inputs (manual or CSV), use the original points directly —
+    // no spline sampling, which would destroy the exact polynomial relationship.
+    // For drawn strokes, use arc-length resampled samples (not 80-point spline oversampling)
+    // to avoid spline artifacts distorting the fit.
+    const exactInput = !!(stroke.isManualPoints || stroke.isCSV);
+    const pts = exactInput
+        ? stroke.points.filter(p => isFinite(p.x) && isFinite(p.y))
+        : (stroke.samples || []).filter(p => isFinite(p.x) && isFinite(p.y));
+    if (pts.length < 2) return;
+
+    const xMin = Math.min(...pts.map(p => p.x));
+    const xMax = Math.max(...pts.map(p => p.x));
+    const yMin = Math.min(...pts.map(p => p.y));
+    const yMax = Math.max(...pts.map(p => p.y));
+    const xRange = xMax - xMin;
+    const yRange = yMax - yMin;
+    // Adaptive thresholds: tighter for lines, looser for poly (drawn strokes are noisy)
+    const dataScale = Math.max(xRange, yRange, 0.5);
+    const LINE_THRESH = Math.min(0.5, Math.max(0.05, 0.02 * dataScale));
+    // Drawn strokes: 8% of data range (hand jitter), exact inputs stay tight
+    const POLY_THRESH = exactInput
+        ? LINE_THRESH
+        : Math.min(2.0, Math.max(0.2, 0.08 * dataScale));
 
     // ── Step B: Line detection ────────────────────────────────────────────────
     {
@@ -719,17 +747,10 @@ export function recognizeExplicitForm(stroke) {
         for (const p of pts) { sumX += p.x; sumY += p.y; sumXX += p.x * p.x; sumXY += p.x * p.y; }
         const denom = n * sumXX - sumX * sumX;
 
-        const xMin = Math.min(...pts.map(p => p.x));
-        const xMax = Math.max(...pts.map(p => p.x));
-        const yMin = Math.min(...pts.map(p => p.y));
-        const yMax = Math.max(...pts.map(p => p.y));
-        const xRange = xMax - xMin;
-        const yRange = yMax - yMin;
-
         if (xRange < 0.15 * yRange) {
             const c = pts.reduce((s, p) => s + p.x, 0) / n;
             const rmse = Math.sqrt(pts.reduce((s, p) => s + (p.x - c) ** 2, 0) / n);
-            if (rmse < 0.15) {
+            if (rmse < LINE_THRESH) {
                 stroke.explicitForm = { type: 'vertical', eq: `x = ${fmtN(c)}`, rmse };
                 return;
             }
@@ -740,8 +761,8 @@ export function recognizeExplicitForm(stroke) {
             const b = (sumY - m * sumX) / n;
             const rmse = Math.sqrt(pts.reduce((s, p) => s + (p.y - (m * p.x + b)) ** 2, 0) / n);
 
-            if (rmse < 0.15) {
-                if (Math.abs(m) < 0.05) {
+            if (rmse < LINE_THRESH) {
+                if (Math.abs(m) < 0.005) {
                     const c = sumY / n;
                     stroke.explicitForm = { type: 'horizontal', eq: `y = ${fmtN(-c)}`, rmse };
                     return;
@@ -749,7 +770,7 @@ export function recognizeExplicitForm(stroke) {
                 const mDisp = -m;
                 const bDisp = -b;
                 let eq = `y = ${fmtN(mDisp)}\u00b7x`;
-                if (Math.abs(bDisp) >= 0.001) eq += ` ${bDisp >= 0 ? '+' : '\u2212'} ${fmtN(Math.abs(bDisp))}`;
+                if (Math.abs(bDisp) >= 0.005) eq += ` ${bDisp >= 0 ? '+' : '\u2212'} ${fmtN(Math.abs(bDisp))}`;
                 stroke.explicitForm = { type: 'line', eq, rmse };
                 return;
             }
@@ -769,6 +790,7 @@ export function recognizeExplicitForm(stroke) {
         const b = (yMax - yMin) / 2;
 
         if (a > 0.1 && b > 0.1) {
+            // Algebraic distance RMSE (dimensionless, normalized by semi-axes)
             const rmse = Math.sqrt(
                 pts.reduce((s, p) => {
                     const ex = (p.x - h) / a;
@@ -778,26 +800,21 @@ export function recognizeExplicitForm(stroke) {
             );
 
             if (rmse < 0.12) {
-                const hD = fmtN(h);
-                const kD = fmtN(-k);
+                const kDisp = -k; // screen y → math y
+                const hPart = Math.abs(h) < 0.0005 ? 'x' : h > 0 ? `(x \u2212 ${fmtN(h)})` : `(x + ${fmtN(-h)})`;
+                const kPart = Math.abs(kDisp) < 0.0005 ? 'y' : kDisp > 0 ? `(y \u2212 ${fmtN(kDisp)})` : `(y + ${fmtN(-kDisp)})`;
 
                 if (Math.abs(a - b) / Math.max(a, b) < 0.15) {
-                    const r = fmtN((a + b) / 2);
-                    const hPart = h >= 0 ? `(x \u2212 ${hD})` : `(x + ${fmtN(Math.abs(h))})`;
-                    const kPart = parseFloat(kD) >= 0 ? `(y \u2212 ${kD})` : `(y + ${fmtN(Math.abs(parseFloat(kD)))})`;
+                    const r = (a + b) / 2;
                     stroke.explicitForm = {
                         type: 'circle',
-                        eq: `${hPart}\u00b2 + ${kPart}\u00b2 = ${fmtN((a + b) ** 2 / 4)}`,
+                        eq: `${hPart}\u00b2 + ${kPart}\u00b2 = ${fmtN(r * r)}`,
                         rmse,
                     };
                 } else {
-                    const aD = fmtN(a);
-                    const bD = fmtN(b);
-                    const hPart = h >= 0 ? `(x \u2212 ${hD})` : `(x + ${fmtN(Math.abs(h))})`;
-                    const kPart = parseFloat(kD) >= 0 ? `(y \u2212 ${kD})` : `(y + ${fmtN(Math.abs(parseFloat(kD)))})`;
                     stroke.explicitForm = {
                         type: 'ellipse',
-                        eq: `${hPart}\u00b2/${fmtN(a * a)} + ${kPart}\u00b2/${fmtN(b * b)} = 1`,
+                        eq: `${hPart}\u00b2 / ${fmtN(a * a)} + ${kPart}\u00b2 / ${fmtN(b * b)} = 1`,
                         rmse,
                     };
                 }
@@ -807,16 +824,18 @@ export function recognizeExplicitForm(stroke) {
     }
 
     // ── Step D: Polynomial explicit fit ──────────────────────────────────────
-    if (stroke.curveType === 'function' || stroke.curveType === 'parametric') {
-        const POLY_THRESHOLD = 0.12;
-
+    if (stroke.curveType === 'function' || stroke.curveType === 'parametric' || exactInput) {
         function tryPolyFit(orientation) {
             const independent = pts.map(p => orientation === 'xy' ? p.x : p.y);
             const dependent = pts.map(p => orientation === 'xy' ? p.y : p.x);
             const n = pts.length;
-            let bestFit = null;
 
-            for (let deg = 1; deg <= 3; deg++) {
+            // For exact inputs: try degree = n-1 first (exact interpolation).
+            // For drawn strokes: max degree 3 with RMSE threshold.
+            const maxDeg = exactInput ? Math.min(n - 1, 8) : 3;
+
+            const fits = [];
+            for (let deg = 1; deg <= maxDeg; deg++) {
                 const cols = deg + 1;
                 const A = new Float64Array(n * cols);
                 for (let i = 0; i < n; i++) {
@@ -832,34 +851,58 @@ export function recognizeExplicitForm(stroke) {
                         return s + (pred - d) ** 2;
                     }, 0) / n
                 );
+                fits.push({ deg, coeffs, rmse });
 
-                bestFit = { deg, coeffs, rmse };
-                if (rmse <= POLY_THRESHOLD) break;
+                if (exactInput && rmse < 1e-6) break;
             }
-            return bestFit;
+
+            if (fits.length === 0) return null;
+
+            if (exactInput) {
+                // For exact inputs: pick lowest degree that achieves machine precision
+                return fits.find(f => f.rmse < 1e-6) || fits[fits.length - 1];
+            }
+
+            // For drawn strokes: prefer lowest degree unless a higher degree reduces
+            // RMSE by more than 60% (a very substantial improvement).
+            // This keeps hand-drawn parabolas from being promoted to cubic.
+            let best = fits[0];
+            for (let i = 1; i < fits.length; i++) {
+                const improvement = (best.rmse - fits[i].rmse) / best.rmse;
+                if (improvement > 0.60) best = fits[i];
+            }
+            return best.rmse <= POLY_THRESH ? best : null;
         }
 
         const fitXY = tryPolyFit('xy');
-        const fitYX = tryPolyFit('yx');
+        // For exact inputs: only try yx if xy fails or is clearly worse.
+        // This prevents the ambiguous case where both give RMSE≈0 and floating-point
+        // noise picks the wrong orientation.
+        const xyGood = fitXY && (exactInput ? fitXY.rmse < 1e-6 : fitXY.rmse <= POLY_THRESH);
+        const fitYX = xyGood ? null : tryPolyFit('yx');
 
-        const fit = (!fitYX || fitXY.rmse <= fitYX.rmse)
+        const fit = (fitXY && (!fitYX || fitXY.rmse <= fitYX.rmse))
             ? { ...fitXY, orientation: 'xy' }
-            : { ...fitYX, orientation: 'yx' };
+            : fitYX ? { ...fitYX, orientation: 'yx' } : null;
 
-        if (fit && fit.rmse <= POLY_THRESHOLD) {
+        // For exact inputs, accept any fit (RMSE should be ~0). For drawn, use threshold.
+        const fitThresh = exactInput ? Infinity : POLY_THRESH;
+        if (fit && fit.rmse <= fitThresh) {
             const coeffs = fit.coeffs;
             const deg = fit.deg;
-            const SUP = ['', '', '\u00b2', '\u00b3'];
+            const SUP = ['', '', '\u00b2', '\u00b3', '\u2074', '\u2075', '\u2076', '\u2077', '\u2078'];
 
             function buildPolyEq(depVar, indepVar, cs, negateCoeffs, negateInput) {
-                const display = cs.map((c, i) => negateCoeffs ? -c : c).map((c, i) => {
-                    return (negateInput && i % 2 === 1) ? -c : c;
+                const display = cs.map((c, i) => {
+                    let v = negateCoeffs ? -c : c;
+                    if (negateInput && i % 2 === 1) v = -v;
+                    return v;
                 });
 
                 const terms = [];
                 for (let i = deg; i >= 0; i--) {
                     const c = display[i];
-                    if (Math.abs(c) < 0.001 && i > 0) continue;
+                    if (Math.abs(c) < 0.005 && i > 0) continue;
                     const abs = Math.abs(c);
                     const sign = c < 0 ? '\u2212' : '+';
                     const num = fmtN(abs);
@@ -879,12 +922,12 @@ export function recognizeExplicitForm(stroke) {
 
             let eq, type;
             if (fit.orientation === 'xy') {
-                const typeNames = ['line', 'parabola', 'cubic'];
-                type = typeNames[deg - 1];
+                const typeNames = ['line', 'parabola', 'cubic', 'quartic', 'quintic', 'degree-6', 'degree-7', 'degree-8'];
+                type = typeNames[deg - 1] || `degree-${deg}`;
                 eq = buildPolyEq('y', 'x', coeffs, true, false);
             } else {
-                const typeNames = ['line', 'parabola-x', 'cubic-x'];
-                type = typeNames[deg - 1];
+                const typeNames = ['line', 'parabola-x', 'cubic-x', 'quartic-x', 'quintic-x', 'degree-6-x', 'degree-7-x', 'degree-8-x'];
+                type = typeNames[deg - 1] || `degree-${deg}-x`;
                 eq = buildPolyEq('x', 'y', coeffs, false, true);
             }
 
@@ -896,7 +939,7 @@ export function recognizeExplicitForm(stroke) {
     }
 }
 
-// ─── Step 4.3: Snapped Point Generation ──────────────────────────────────────
+/// ─── Step 4.3: Snapped Point Generation ──────────────────────────────────────
 
 /**
  * Re-fit a polynomial in world space (no display negation).
@@ -950,22 +993,30 @@ export function buildSnappedPoints(stroke) {
             snapped.push({ x: c, y });
         }
 
-    } else if (type === 'line' || type === 'parabola' || type === 'cubic') {
-        const xMin = Math.min(...pts.map(p => p.x));
-        const xMax = Math.max(...pts.map(p => p.x));
-        const deg = type === 'line' ? 1 : type === 'parabola' ? 2 : 3;
-        const coeffs = refitPoly(pts, 'xy', deg);
+    } else if (!type.endsWith('-x') && (type === 'line' || type === 'parabola' || type === 'cubic' || type.startsWith('quartic') || type.startsWith('quintic') || type.startsWith('degree-'))) {
+        // xy orientation: y = f(x)
+        const srcPts = (stroke.isManualPoints || stroke.isCSV)
+            ? stroke.points.filter(p => isFinite(p.x) && isFinite(p.y))
+            : pts;
+        const xMin = Math.min(...srcPts.map(p => p.x));
+        const xMax = Math.max(...srcPts.map(p => p.x));
+        const deg = type === 'line' ? 1 : type === 'parabola' ? 2 : type === 'cubic' ? 3 : type === 'quartic' ? 4 : type === 'quintic' ? 5 : parseInt(type.match(/\d+/)?.[0] || '3');
+        const coeffs = refitPoly(srcPts, 'xy', deg);
         if (!coeffs) return;
         for (let i = 0; i <= SAMPLES; i++) {
             const x = xMin + (i / SAMPLES) * (xMax - xMin);
             snapped.push({ x, y: evaluatePolynomial(coeffs, x) });
         }
 
-    } else if (type === 'parabola-x' || type === 'cubic-x') {
-        const yMin = Math.min(...pts.map(p => p.y));
-        const yMax = Math.max(...pts.map(p => p.y));
-        const deg = type === 'parabola-x' ? 2 : 3;
-        const coeffs = refitPoly(pts, 'yx', deg);
+    } else if (type.endsWith('-x') || type === 'parabola-x' || type === 'cubic-x') {
+        // yx orientation: x = f(y)
+        const srcPts = (stroke.isManualPoints || stroke.isCSV)
+            ? stroke.points.filter(p => isFinite(p.x) && isFinite(p.y))
+            : pts;
+        const yMin = Math.min(...srcPts.map(p => p.y));
+        const yMax = Math.max(...srcPts.map(p => p.y));
+        const deg = type === 'parabola-x' ? 2 : type === 'cubic-x' ? 3 : type === 'quartic-x' ? 4 : type === 'quintic-x' ? 5 : parseInt(type.match(/\d+/)?.[0] || '3');
+        const coeffs = refitPoly(srcPts, 'yx', deg);
         if (!coeffs) return;
         for (let i = 0; i <= SAMPLES; i++) {
             const y = yMin + (i / SAMPLES) * (yMax - yMin);
