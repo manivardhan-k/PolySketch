@@ -641,6 +641,132 @@
       resizer.addEventListener('pointercancel', stopResize);
     })();
   </script>
+
+
+  <!-- ══ LIQUID GLASS SVG FILTER ══
+       Displacement map generated via canvas using squircle lens math.
+       backdrop-filter: url(#glass-distortion) distorts only the background.
+  -->
+  <svg id="lg-svg" style="display:none">
+    <defs>
+      <filter id="glass-distortion" x="-15%" y="-15%" width="130%" height="130%"
+              color-interpolation-filters="sRGB">
+        <feImage id="lg-map" result="map" preserveAspectRatio="none"/>
+        <feGaussianBlur in="SourceGraphic" stdDeviation="6" result="blur"/>
+        <feDisplacementMap id="lg-disp" in="blur" in2="map"
+                           scale="55" xChannelSelector="R" yChannelSelector="G"/>
+      </filter>
+    </defs>
+  </svg>
+  <script>
+  // Generate physics-based lens displacement map on a canvas, bake to dataURL,
+  // inject into feImage. Map is 512x512 — filter scales it to element via preserveAspectRatio="none".
+  (function() {
+    const W = 512, H = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = W; canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(W, H);
+    const d = img.data;
+
+    function smoothstep(a, b, t) {
+      t = Math.max(0, Math.min(1, (t - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    }
+    function smootherstep(a, b, t) {
+      t = Math.max(0, Math.min(1, (t - a) / (b - a)));
+      return t * t * t * (t * (t * 6 - 15) + 10);
+    }
+    // Squircle SDF — same shape Apple uses
+    function squircleSDF(px, py) {
+      const ax = Math.abs(px), ay = Math.abs(py);
+      return Math.pow(Math.pow(ax, 4) + Math.pow(ay, 4), 0.25);
+    }
+
+    const bezel = 0.18; // bezel width as fraction of half-size
+
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        // Normalized coords -1..1
+        const nx = (x / W) * 2 - 1;
+        const ny = (y / H) * 2 - 1;
+
+        const dist = squircleSDF(nx, ny); // distance from center in squircle metric
+        // dist < 1 = inside shape, bezel zone = 1-bezel..1
+        const t = smoothstep(1.0, 1.0 - bezel, dist); // 0 at edge, 1 at bezel interior
+
+        // Surface normal from squircle gradient
+        const eps = 0.001;
+        const dxp = squircleSDF(nx + eps, ny) - squircleSDF(nx - eps, ny);
+        const dyp = squircleSDF(nx, ny + eps) - squircleSDF(nx, ny - eps);
+        const len = Math.sqrt(dxp*dxp + dyp*dyp) || 1;
+        const normX = dxp / len;
+        const normY = dyp / len;
+
+        // Displacement magnitude: convex squircle lens — max at bezel inner edge
+        const mag = smootherstep(0, 1, t) * (1 - t);
+
+        const dx = -normX * mag;
+        const dy = -normY * mag;
+
+        const i = (y * W + x) * 4;
+        d[i]   = Math.round(128 + dx * 127);  // R = X
+        d[i+1] = Math.round(128 + dy * 127);  // G = Y
+        d[i+2] = 128;
+        d[i+3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    const url = canvas.toDataURL();
+    document.getElementById('lg-map').setAttribute('href', url);
+    document.getElementById('lg-map').setAttribute('width', W);
+    document.getElementById('lg-map').setAttribute('height', H);
+  })();
+  </script>
+
+  <script>
+    // Liquid glass hover animation — animates displacement scale on glass UI elements
+    (function() {
+      const GLASS_SELECTORS = [
+        '.floating-island', '#toolbar-left', '#toolbar-right', '#toolbar-top-right',
+        '#plot-bar', '#point-entry-bar', '#selection-panel', '#image-panel',
+        '#shortcuts-popup', '#erase-submode', '.flyout-panel', '#key-point-tooltip'
+      ];
+      const disp = document.getElementById('lg-disp');
+      if (!disp) return;
+
+      let animFrame = null;
+      function animateScale(from, to, duration) {
+        cancelAnimationFrame(animFrame);
+        const start = performance.now();
+        function step(now) {
+          const t = Math.min((now - start) / duration, 1);
+          const ease = t < 0.5 ? 2*t*t : -1+(4-2*t)*t;
+          disp.setAttribute('scale', (from + (to - from) * ease).toFixed(3));
+          if (t < 1) animFrame = requestAnimationFrame(step);
+        }
+        animFrame = requestAnimationFrame(step);
+      }
+
+      document.addEventListener('mouseover', function(e) {
+        for (const sel of GLASS_SELECTORS) {
+          if (e.target.closest(sel)) {
+            animateScale(55, 75, 300);
+            return;
+          }
+        }
+      });
+
+      document.addEventListener('mouseout', function(e) {
+        for (const sel of GLASS_SELECTORS) {
+          if (e.target.closest(sel) && !e.relatedTarget?.closest(sel)) {
+            animateScale(75, 55, 300);
+            return;
+          }
+        }
+      });
+    })();
+  </script>
 </body>
 
 </html>

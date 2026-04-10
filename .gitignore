@@ -1,7 +1,11 @@
 .DS_Store
 node_modules/
+package-lock.json
+.venv/
+graphify-out/
+.claude/
 walkthrough.md
 test.csv
 test2.csv
 test3.csv
-implementation_plan.md.resolved
+CLAUDE.md
