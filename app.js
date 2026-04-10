@@ -69,7 +69,12 @@ import {
 	deepCopySelectedStrokes,
 	openPlotBar,
 	closePlotBar,
+	openPointEntryBar,
+	closePointEntryBar,
+	addManualPoint,
+	commitManualPoints,
 	cancelPanAnimation,
+	rebuildPlottedStrokes,
 	updateHistoryButtons,
 	ZOOM_STEP,
 	initUI,
@@ -126,6 +131,11 @@ function populateState() {
 	state.colorBtn = el('color-btn');
 	state.brushBtn = el('brush-btn');
 
+	state.pointEntryBar = el('point-entry-bar');
+	state.pointInput = el('point-input');
+	state.pointAddBtn = el('point-add-btn');
+	state.pointDoneBtn = el('point-done-btn');
+
 	// Initialise collection types
 	state.activePointers = new Map();
 	state.selectedIndices = new Set();
@@ -149,6 +159,19 @@ function initCanvasListeners() {
 	if (state.brushControl) state.brushControl.classList.remove('visible');
 
 	const sp = getScreenPoint(e);
+	const wp = screenToWorld(sp.x, sp.y);
+
+	// Manual Point Entry mode: clicks on canvas add points directly.
+	if (state.isEnteringPoints) {
+		e.preventDefault();
+		// Automatically close plot bar if it's open
+		if (state.plotBar && !state.plotBar.classList.contains('hidden')) {
+			closePlotBar();
+		}
+		
+		addManualPoint(wp); // Optional: addManualPoint could accept an object
+		return;
+	}
 
 	if (state.mode === 'draw') {
 		const wp = screenToWorld(sp.x, sp.y);
@@ -674,6 +697,7 @@ state.canvas.addEventListener('pointerup', (e) => {
 				state.canvas.classList.remove('panning');
 				state.panStart = null;
 				state.panOffsetStart = null;
+				rebuildPlottedStrokes();
 			}
 
 			state.selectionDragState = null;
@@ -758,6 +782,7 @@ state.canvas.addEventListener('pointerleave', () => {
 
 // ─── Wheel Zoom ───────────────────────────────────────────────────────────────
 
+let _wheelPanRebuildTimer = null;
 state.canvas.addEventListener('wheel', (e) => {
 	e.preventDefault();
 	const sp = getScreenPoint(e);
@@ -766,11 +791,14 @@ state.canvas.addEventListener('wheel', (e) => {
 		const factor = Math.min(1.10, Math.max(1 / 1.10, Math.exp(-e.deltaY * modeScale * 0.015)));
 		applyZoom(factor, sp.x, sp.y);
 	} else {
+		cancelPanAnimation();
 		state.xOffset -= e.deltaX * modeScale;
 		state.yOffset -= e.deltaY * modeScale;
 		document.getElementById('key-point-tooltip')?.classList.remove('visible');
 		markInteracted();
 		redraw();
+		clearTimeout(_wheelPanRebuildTimer);
+		_wheelPanRebuildTimer = setTimeout(() => { rebuildPlottedStrokes(); redraw(); }, 150);
 	}
 	});
 }
@@ -779,14 +807,29 @@ state.canvas.addEventListener('wheel', (e) => {
 
 function initKeyboardListeners() {
 	document.addEventListener('keydown', (e) => {
-	if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'p') {
-		e.preventDefault();
-		if (state.plotBar.classList.contains('hidden')) openPlotBar();
-		else closePlotBar();
-		return;
+	const inInput = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA';
+
+	if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+		const key = e.key.toLowerCase();
+		if (key === 'f') {
+			const isOpen = !state.plotBar.classList.contains('hidden');
+			if (!inInput || isOpen) {
+				e.preventDefault();
+				if (isOpen) closePlotBar(); else openPlotBar();
+				return;
+			}
+		}
+		if (key === 'p') {
+			const isOpen = !state.pointEntryBar.classList.contains('hidden');
+			if (!inInput || isOpen) {
+				e.preventDefault();
+				if (isOpen) commitManualPoints(); else openPointEntryBar();
+				return;
+			}
+		}
 	}
 
-	if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+	if (inInput) return;
 
 	if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) { e.preventDefault(); state.undoBtn.click(); }
 	if ((e.ctrlKey || e.metaKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) { e.preventDefault(); state.redoBtn.click(); }

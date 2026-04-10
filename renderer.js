@@ -38,6 +38,47 @@ export function getScreenPoint(e) {
     };
 }
 
+/**
+ * Render the temporary points and line for a manual entry session.
+ * These are drawn in world space so they move correctly with panning/zooming.
+ */
+export function renderManualPointsEntry() {
+    if (!state.manualPoints || state.manualPoints.length === 0) return;
+
+    state.ctx.save();
+
+    // 1. Draw connecting line (faint blue)
+    if (state.manualPoints.length > 1) {
+        state.ctx.beginPath();
+        state.ctx.strokeStyle = 'rgba(81, 130, 200, 0.4)';
+        state.ctx.lineWidth = 2;
+        state.ctx.setLineDash([5, 5]);
+
+        const p0 = worldToScreen(state.manualPoints[0].x, state.manualPoints[0].y);
+        state.ctx.moveTo(p0.x, p0.y);
+
+        for (let i = 1; i < state.manualPoints.length; i++) {
+            const pi = worldToScreen(state.manualPoints[i].x, state.manualPoints[i].y);
+            state.ctx.lineTo(pi.x, pi.y);
+        }
+        state.ctx.stroke();
+    }
+
+    // 2. Draw dots (solid blue circle with white outline)
+    for (const p of state.manualPoints) {
+        const sp = worldToScreen(p.x, p.y);
+        state.ctx.beginPath();
+        state.ctx.arc(sp.x, sp.y, 4, 0, Math.PI * 2);
+        state.ctx.fillStyle = '#4a7fc1';
+        state.ctx.fill();
+        state.ctx.strokeStyle = '#fff';
+        state.ctx.lineWidth = 1.5;
+        state.ctx.stroke();
+    }
+
+    state.ctx.restore();
+}
+
 /** Width of canvas in CSS pixels */
 export function cssW() { return state.canvas.width / (window.devicePixelRatio || 1); }
 
@@ -656,8 +697,9 @@ export function renderEndpointIndicators() {
     state.ctx.translate(state.xOffset, state.yOffset);
     state.ctx.scale(state.scale, state.scale);
 
-    const r = 5 / state.scale;
-    const rInner = 2.5 / state.scale;
+    const screenR = Math.max(1.5, Math.min(5, 5 * Math.sqrt(state.scale / 40)));
+    const r = screenR / state.scale;
+    const rInner = (screenR * 0.5) / state.scale;
 
     for (const stroke of state.strokes) {
         if (stroke.curveType === 'closed') continue;
@@ -729,8 +771,9 @@ export function renderKeyPoints() {
         state.ctx.translate(state.xOffset, state.yOffset);
         state.ctx.scale(state.scale, state.scale);
 
-        const R_OUTER = 5 / state.scale;
-        const LINE_W = 1.5 / state.scale;
+        const screenKR = Math.max(1.5, Math.min(5, 5 * Math.sqrt(state.scale / 40)));
+        const R_OUTER = screenKR / state.scale;
+        const LINE_W = Math.max(1, screenKR * 0.3) / state.scale;
 
         for (const kp of keyPts) {
             state.ctx.beginPath();
@@ -812,7 +855,6 @@ export function animateDimOpacity(timestamp) {
         state._dimAnimFrom = state.dimOpacityTarget;
         state.dimAnimHandle = null;
         state._dimAnimStart = null;
-        redraw();
     }
 }
 
@@ -870,4 +912,5 @@ export function redraw() {
     renderKeyPoints();
 
     if (state.currentStroke) renderStroke(state.currentStroke);
+    if (state.isEnteringPoints) renderManualPointsEntry();
 }

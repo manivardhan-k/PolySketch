@@ -117,6 +117,14 @@ export const state = {
     brushControl: null,
     colorBtn: null,
     brushBtn: null,
+
+    // ── Manual point entry ──
+    manualPoints: [],
+    isEnteringPoints: false,
+    pointEntryBar: null,
+    pointInput: null,
+    pointAddBtn: null,
+    pointDoneBtn: null,
 };
 
 /** Convenience: generate a unique image id */

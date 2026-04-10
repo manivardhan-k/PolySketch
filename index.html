@@ -149,13 +149,15 @@
             </svg>
             Plot
           </button>
-          <button id="plot-close-btn" title="Close">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-              stroke-linecap="round">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
+        </div>
+
+        <div id="point-entry-bar" class="hidden">
+          <span id="point-bar-prefix">(x, y) =</span>
+          <input id="point-input" type="text" placeholder="e.g. 5, -2" spellcheck="false" autocomplete="off" />
+          <div class="point-bar-actions">
+            <button id="point-add-btn" title="Add point (Enter)">Add</button>
+            <button id="point-done-btn" title="Finalize stroke">Done</button>
+          </div>
         </div>
       </div>
     </main>
@@ -196,7 +198,8 @@
           <div class="shortcut-row"><kbd>D</kbd><span>Draw mode</span></div>
           <div class="shortcut-row"><kbd>E</kbd><span>Erase mode</span></div>
           <div class="shortcut-row"><kbd>Space</kbd><span>Cursor mode</span></div>
-          <div class="shortcut-row"><kbd>P</kbd><span>Plot function</span></div>
+          <div class="shortcut-row"><kbd>F</kbd><span>Add function</span></div>
+          <div class="shortcut-row"><kbd>P</kbd><span>Add points</span></div>
 
           <div class="shortcuts-section-label">History</div>
           <div class="shortcut-row"><kbd>Ctrl</kbd><kbd>Z</kbd><span>Undo</span></div>
@@ -470,6 +473,14 @@
                 <line x1="5" y1="12" x2="19" y2="12" />
               </svg>
               Add Function
+            </button>
+            <button id="add-pts-btn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"
+                stroke-linecap="round">
+                <circle cx="12" cy="12" r="3" fill="currentColor"/>
+                <path d="M12 7V5M12 19v-2M7 12H5M19 12h-2" />
+              </svg>
+              Add Points
             </button>
           </div>
         </div>

@@ -307,6 +307,7 @@ export function applyZoom(factor, pivotSX, pivotSY) {
     const newScale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, state.scale * factor));
     if (newScale === state.scale) return;
 
+    cancelPanAnimation();
     markInteracted();
 
     const worldPivot = screenToWorld(pivotSX, pivotSY);
@@ -318,6 +319,7 @@ export function applyZoom(factor, pivotSX, pivotSY) {
     if (tooltip) tooltip.classList.remove('visible');
 
     updateZoomDisplay();
+    rebuildPlottedStrokes();
     redraw();
 }
 
@@ -936,10 +938,18 @@ export function parseExpressionInput(raw) {
 
     if (yMatch) { orientation = 'xy'; exprStr = yMatch[1]; }
     else if (xMatch) { orientation = 'yx'; exprStr = xMatch[1]; }
-    else { orientation = 'xy'; exprStr = str; }
+    else {
+        // Before falling back to y = expr, try implicit f(x,y) = g(x,y)
+        if (str.includes('=')) {
+            const imp = _parseImplicitEquation(str);
+            if (imp) return imp;
+        }
+        orientation = 'xy'; exprStr = str;
+    }
 
     let e = exprStr
         .replace(/\^/g, '**')
+        .replace(/\b(sin|cos|tan|sqrt|abs|log|ln)\s*(?!\()([xy]|\d+\.?\d*|pi\b|e\b)/g, '$1($2)')
         .replace(/\bpi\b/gi, '(' + Math.PI + ')')
         .replace(/\be\b/g, '(' + Math.E + ')')
         .replace(/\bsin\b/g, 'Math.sin')
@@ -958,10 +968,289 @@ export function parseExpressionInput(raw) {
         // eslint-disable-next-line no-new-func
         const fn = new Function(varName, `"use strict"; try { return (${e}); } catch(e) { return NaN; }`);
         if (typeof fn(1) !== 'number') return null;
-        return { orientation, fn };
+
+        const prefix = orientation === 'xy' ? 'y = ' : 'x = ';
+        const prettyExprStr = exprStr
+            .replace(/\b(sin|cos|tan|sqrt|abs|log|ln)\s*(?!\()([xy]|\d+\.?\d*|pi\b|e\b)/g, '$1($2)')
+            .replace(/\bpi\b/gi, '\u03c0');
+        const cleanedExpr = cleanDisplayExpression(prettyExprStr);
+        const formatted = prefix + cleanedExpr;
+
+        return { orientation, fn, raw: str, formatted };
     } catch {
         return null;
     }
+}
+
+/**
+ * Clean up a mathematical expression for human-readable display.
+ * Resolves redundant signs (+-, --, etc.) and normalises spacing.
+ */
+export function cleanDisplayExpression(raw) {
+    let s = raw.trim();
+
+    // 1. Double signs (recursive to handle things like +--+)
+    let prev;
+    do {
+        prev = s;
+        s = s.replace(/\+\+/g, '+')
+             .replace(/\-\-/g, '+')
+             .replace(/\+\-/g, '-')
+             .replace(/\-\+/g, '-');
+    } while (s !== prev);
+
+    // 2. Normalise spacing
+    // Remove all spaces first
+    s = s.replace(/\s+/g, '');
+
+    // Inject spaces around operators: = + - * / ^
+    // We'll use a placeholder for ** if it exists (though user usually types ^)
+    s = s.replace(/\*\*/g, '@@');
+    s = s.replace(/([=+\-*\/^])/g, ' $1 ');
+    s = s.replace(/@@/g, ' ** ');
+
+    // 3. Cleanup multiple spaces
+    s = s.replace(/\s+/g, ' ').trim();
+
+    // 4. Fix unary minus/plus
+    // Unary minus at the very start: "- x" -> "-x"
+    s = s.replace(/^- /g, '-');
+    // Unary plus at the very start: "+ x" -> "x" (optional, but cleaner)
+    s = s.replace(/^\+ /g, '');
+
+    // Unary after an operator or parenthesis: "( - x" -> "(-x)", "* - x" -> "* -x"
+    // Note: step 1 already resolved binary +- to binary -, so we only care about * - or / - or ^ - or ( -
+    s = s.replace(/([=(\[+\-*\/^])\s+([-+])\s+/g, '$1 $2');
+
+    // 5. Final polish: remove spaces around power/exponent operator if preferred,
+    // but user asked for "cleaning up spacing", usually y = x^2 is cleaner than y = x ^ 2.
+    // However, let's keep it consistent for now. If we want x^2:
+    s = s.replace(/\s+\^\s+/g, '^');
+
+    return s;
+}
+
+// ─── Implicit Equation Engine ─────────────────────────────────────────────────
+
+/**
+ * Normalise a raw expression string for use inside `new Function`.
+ * Handles: ^, pi, e, trig/math functions, implicit multiplication.
+ * (Same transformations as the explicit parser — extracted here so both share them.)
+ */
+function _normalizeForEval(s) {
+    return s
+        .replace(/\^/g, '**')
+        .replace(/\b(sin|cos|tan|sqrt|abs|log|ln)\s*(?!\()([xy]|\d+\.?\d*|pi\b|e\b)/g, '$1($2)')
+        .replace(/\bpi\b/gi, `(${Math.PI})`)
+        .replace(/\be\b/g, `(${Math.E})`)
+        .replace(/\bsin\b/g, 'Math.sin')
+        .replace(/\bcos\b/g, 'Math.cos')
+        .replace(/\btan\b/g, 'Math.tan')
+        .replace(/\bsqrt\b/g, 'Math.sqrt')
+        .replace(/\babs\b/g, 'Math.abs')
+        .replace(/\blog\b/g, 'Math.log10')
+        .replace(/\bln\b/g, 'Math.log')
+        .replace(/(\d)(x|y)/g, '$1*$2')
+        .replace(/(\d)\(/g, '$1*(')
+        .replace(/\)(x|y|\d)/g, ')*$1');
+}
+
+/**
+ * Prettify a raw expression for display: replace ^ with Unicode superscripts,
+ * * with ·, pi with π, etc.
+ */
+function _prettifyExpr(s) {
+    const SUP = { '2': '\u00b2', '3': '\u00b3', '4': '\u2074', '5': '\u2075', '6': '\u2076', '7': '\u2077', '8': '\u2078', '9': '\u2079' };
+    return s
+        .replace(/\b(sin|cos|tan|sqrt|abs|log|ln)\s*(?!\()([xy]|\d+\.?\d*|pi\b|e\b)/g, '$1($2)')
+        .replace(/\*\*/g, '^')
+        .replace(/\^([2-9])(?!\d)/g, (_, n) => SUP[n] || ('^' + n))
+        .replace(/\*/g, '\u00b7')
+        .replace(/\bpi\b/gi, '\u03c0')
+        .trim();
+}
+
+/**
+ * Try to parse an implicit equation "lhs = rhs" where both sides can contain x and y.
+ * Returns { type:'implicit', fn:(x_math,y_math)=>number, raw, formatted } or null.
+ *
+ * The returned fn evaluates F(x,y) = lhs(x,y) − rhs(x,y); the curve is where F = 0.
+ * Both x and y are passed in math convention (y positive = up).
+ */
+function _parseImplicitEquation(str) {
+    // Locate the first '=' not inside parentheses
+    let depth = 0, eqIdx = -1;
+    for (let i = 0; i < str.length; i++) {
+        if (str[i] === '(') depth++;
+        else if (str[i] === ')') depth--;
+        else if (str[i] === '=' && depth === 0) { eqIdx = i; break; }
+    }
+    if (eqIdx < 0) return null;
+
+    const lhs = str.slice(0, eqIdx).trim();
+    const rhs = str.slice(eqIdx + 1).trim();
+    if (!lhs || !rhs) return null;
+
+    try {
+        // eslint-disable-next-line no-new-func
+        const fn = new Function('x', 'y',
+            `"use strict"; try { return (${_normalizeForEval(lhs)}) - (${_normalizeForEval(rhs)}); } catch(e) { return NaN; }`
+        );
+        if (typeof fn(0, 0) !== 'number') return null;
+
+        const formatted = `${_prettifyExpr(lhs)} = ${_prettifyExpr(rhs)}`;
+        return { type: 'implicit', fn, raw: str, formatted };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Marching squares: find all zero-contours of F(x,y) over the current viewport.
+ * Returns an array of stroke objects — one per connected component of the curve.
+ *
+ * Coordinate convention:
+ *   • fn(x, y_math) uses standard math orientation (y positive = up).
+ *   • Grid is sampled in world space; y_world = −y_math, so we pass −y_world to fn.
+ *   • Output points are in world space ({x, y} with y_world = −y_math).
+ */
+function buildImplicitStrokes(parsed, color, width, style) {
+    const W = cssW(), H = cssH();
+    const xMin = screenToWorld(0, 0).x;
+    const xMax = screenToWorld(W, 0).x;
+    const yMin = screenToWorld(0, 0).y;   // world top  (smallest world y)
+    const yMax = screenToWorld(0, H).y;   // world bottom (largest world y)
+
+    const fn = parsed.fn;
+
+    // Resolution: ~3 grid cells per CSS pixel, clamped to [150, 400]
+    const RES = Math.min(400, Math.max(150, Math.floor(Math.min(W, H) / 3)));
+    const COLS = RES, ROWS = RES;
+    const dx = (xMax - xMin) / COLS;
+    const dy = (yMax - yMin) / ROWS;
+
+    // ── 1. Sample F on a (ROWS+1) × (COLS+1) grid ───────────────────────────
+    const vals = new Float64Array((ROWS + 1) * (COLS + 1));
+    for (let r = 0; r <= ROWS; r++) {
+        const yMath = -(yMin + r * dy);   // flip world y → math y
+        for (let c = 0; c <= COLS; c++) {
+            vals[r * (COLS + 1) + c] = fn(xMin + c * dx, yMath);
+        }
+    }
+
+    // ── 2. Find crossing points on each grid edge ────────────────────────────
+    // Horizontal edge (r, c)–(r, c+1):  key = r * COLS + c
+    // Vertical   edge (r, c)–(r+1, c): key = VB + r * (COLS+1) + c
+    const VB = (ROWS + 1) * COLS;
+    const crossPt = new Map();
+
+    for (let r = 0; r <= ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+            const v0 = vals[r * (COLS + 1) + c];
+            const v1 = vals[r * (COLS + 1) + c + 1];
+            if (isFinite(v0) && isFinite(v1) && v0 !== v1 && (v0 > 0) !== (v1 > 0)) {
+                const t = v0 / (v0 - v1);
+                crossPt.set(r * COLS + c, { x: xMin + (c + t) * dx, y: yMin + r * dy });
+            }
+        }
+    }
+    for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c <= COLS; c++) {
+            const v0 = vals[r * (COLS + 1) + c];
+            const v1 = vals[(r + 1) * (COLS + 1) + c];
+            if (isFinite(v0) && isFinite(v1) && v0 !== v1 && (v0 > 0) !== (v1 > 0)) {
+                const t = v0 / (v0 - v1);
+                crossPt.set(VB + r * (COLS + 1) + c, { x: xMin + c * dx, y: yMin + (r + t) * dy });
+            }
+        }
+    }
+
+    // ── 3. Pair crossings within each cell into segments ─────────────────────
+    const segs = [];
+    for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+            const cellPts = [];
+            const b  = crossPt.get(r * COLS + c);                  if (b)  cellPts.push(b);
+            const ri = crossPt.get(VB + r * (COLS + 1) + c + 1);   if (ri) cellPts.push(ri);
+            const t  = crossPt.get((r + 1) * COLS + c);            if (t)  cellPts.push(t);
+            const l  = crossPt.get(VB + r * (COLS + 1) + c);       if (l)  cellPts.push(l);
+
+            if (cellPts.length === 2) {
+                segs.push(cellPts);
+            } else if (cellPts.length === 4) {
+                // Saddle point: disambiguate using the cell-centre sign
+                const cv  = fn(xMin + (c + 0.5) * dx, -(yMin + (r + 0.5) * dy));
+                const v00 = vals[r * (COLS + 1) + c];
+                if (isFinite(cv) && (cv > 0) === (v00 > 0)) {
+                    segs.push([cellPts[0], cellPts[3]]);
+                    segs.push([cellPts[1], cellPts[2]]);
+                } else {
+                    segs.push([cellPts[0], cellPts[1]]);
+                    segs.push([cellPts[2], cellPts[3]]);
+                }
+            }
+        }
+    }
+    if (segs.length === 0) return [];
+
+    // ── 4. Chain segments into ordered paths with an O(n) hash-map walk ──────
+    const PREC = 8;
+    const ptKey = p => `${p.x.toFixed(PREC)},${p.y.toFixed(PREC)}`;
+    const adj = new Map();
+    for (let i = 0; i < segs.length; i++) {
+        const ka = ptKey(segs[i][0]), kb = ptKey(segs[i][1]);
+        if (!adj.has(ka)) adj.set(ka, []); adj.get(ka).push({ i, end: 0 });
+        if (!adj.has(kb)) adj.set(kb, []); adj.get(kb).push({ i, end: 1 });
+    }
+
+    const used = new Uint8Array(segs.length);
+    const chains = [];
+    for (let s = 0; s < segs.length; s++) {
+        if (used[s]) continue;
+        used[s] = 1;
+        const chain = [segs[s][0], segs[s][1]];
+
+        // Extend forward from chain tail
+        for (;;) {
+            const neighbors = adj.get(ptKey(chain[chain.length - 1]));
+            if (!neighbors) break;
+            let grew = false;
+            for (const { i, end } of neighbors) {
+                if (used[i]) continue;
+                used[i] = 1;
+                chain.push(end === 0 ? segs[i][1] : segs[i][0]);
+                grew = true; break;
+            }
+            if (!grew) break;
+        }
+        // Extend backward from chain head
+        for (;;) {
+            const neighbors = adj.get(ptKey(chain[0]));
+            if (!neighbors) break;
+            let grew = false;
+            for (const { i, end } of neighbors) {
+                if (used[i]) continue;
+                used[i] = 1;
+                chain.unshift(end === 1 ? segs[i][0] : segs[i][1]);
+                grew = true; break;
+            }
+            if (!grew) break;
+        }
+
+        if (chain.length >= 2) chains.push(chain);
+    }
+
+    // ── 5. Build stroke objects (points are already in world space) ───────────
+    return chains.map(pts => ({
+        color: color || state.activeColor,
+        width: width || state.brushWidth,
+        style: style || state.activeStrokeStyle || 'solid',
+        points: pts,
+        isPlotted: true,
+        isImplicit: true,
+        plottedExpr: parsed.formatted,
+        plottedRaw: parsed.raw,
+    }));
 }
 
 /**
@@ -1002,9 +1291,65 @@ export function buildPlottedStroke(parsed, color, width, style) {
         style: style || state.activeStrokeStyle || 'solid',
         points,
         isPlotted: true,
-        plottedExpr: parsed.raw,
+        plottedExpr: parsed.formatted,
         plottedRaw: parsed.raw,
     };
+}
+
+/**
+ * Rebuild all plotted strokes based on the current viewport.
+ * Call after zoom or pan so curves always fill the visible area.
+ */
+export function rebuildPlottedStrokes() {
+    if (!state.strokes.some(s => s.isPlotted)) return;
+
+    const newArray = [];
+    const seen = new Set();
+
+    for (const stroke of state.strokes) {
+        if (!stroke.isPlotted || !stroke.plottedRaw) {
+            newArray.push(stroke);
+            continue;
+        }
+        if (seen.has(stroke.plottedRaw)) continue; // duplicate component — handled on first occurrence
+        seen.add(stroke.plottedRaw);
+
+        const parsed = parseExpressionInput(stroke.plottedRaw);
+        if (!parsed) { newArray.push(stroke); continue; }
+
+        if (stroke.isImplicit) {
+            const chains = buildImplicitStrokes(parsed, stroke.color, stroke.width, stroke.style);
+            if (!chains.length) { newArray.push(stroke); continue; }
+            chains.forEach(ns => {
+                normalizeStroke(ns); resampleStroke(ns); buildCatmullRomSpline(ns);
+                classifyCurve(ns); recognizeExplicitForm(ns);
+                ns.explicitForm = { type: 'plotted', eq: ns.plottedExpr, rmse: 0, raw: ns.plottedRaw };
+                buildSnappedPoints(ns);
+                ns.equationStrings = { explicit: ns.plottedExpr, x: null, y: null, note: '' };
+                newArray.push(ns);
+            });
+        } else {
+            const rebuilt = buildPlottedStroke(parsed, stroke.color, stroke.width, stroke.style);
+            if (!rebuilt) { newArray.push(stroke); continue; }
+            // Preserve metadata not produced by buildPlottedStroke
+            normalizeStroke(rebuilt); resampleStroke(rebuilt); buildCatmullRomSpline(rebuilt);
+            classifyCurve(rebuilt); recognizeExplicitForm(rebuilt);
+            rebuilt.explicitForm = { type: 'plotted', eq: rebuilt.plottedExpr, rmse: 0, raw: rebuilt.plottedRaw };
+            buildSnappedPoints(rebuilt);
+            rebuilt.equationStrings = stroke.equationStrings;
+            newArray.push(rebuilt);
+        }
+    }
+
+    state.strokes = newArray;
+
+    // Fix out-of-bounds selection
+    if (state.selectedIndices) {
+        [...state.selectedIndices].forEach(i => { if (i >= state.strokes.length) state.selectedIndices.delete(i); });
+    }
+    if (state.editingStrokeIndex !== null && state.editingStrokeIndex >= state.strokes.length) {
+        state.editingStrokeIndex = null;
+    }
 }
 
 /**
@@ -1030,6 +1375,8 @@ export function commitPlottedStroke(stroke) {
     }
 
     updateStrokeCount();
+    markInteracted();
+    updateHint();
     renderEquationPanel();
     redraw();
 }
@@ -1085,6 +1432,46 @@ export function tryPlot() {
         style = state.strokes[state.editingStrokeIndex].style || 'solid';
     }
 
+    // ── Implicit equations: marching squares → one stroke per connected component
+    if (parsed.type === 'implicit') {
+        const chains = buildImplicitStrokes(parsed, color, width, style);
+        if (!chains || chains.length === 0) {
+            state.plotInput.style.color = 'var(--danger)';
+            setTimeout(() => { state.plotInput.style.color = ''; }, 800);
+            return;
+        }
+        // Single history entry covers all components
+        pushHistory();
+        const replaceIdx = (state.editingStrokeIndex !== null && state.strokes[state.editingStrokeIndex])
+            ? state.editingStrokeIndex : null;
+
+        chains.forEach((stroke, i) => {
+            normalizeStroke(stroke);
+            resampleStroke(stroke);
+            buildCatmullRomSpline(stroke);
+            classifyCurve(stroke);
+            recognizeExplicitForm(stroke);
+            stroke.explicitForm = { type: 'plotted', eq: stroke.plottedExpr, rmse: 0, raw: stroke.plottedRaw };
+            buildSnappedPoints(stroke);
+            stroke.equationStrings = { explicit: stroke.plottedExpr, x: null, y: null, note: '' };
+
+            if (i === 0 && replaceIdx !== null) {
+                state.strokes[replaceIdx] = stroke;
+            } else {
+                state.strokes.push(stroke);
+            }
+        });
+
+        state.editingStrokeIndex = null;
+        updateStrokeCount();
+        markInteracted();
+        updateHint();
+        renderEquationPanel();
+        redraw();
+        return;
+    }
+
+    // ── Explicit y = f(x) or x = f(y)
     const stroke = buildPlottedStroke(parsed, color, width, style);
     if (!stroke) {
         state.plotInput.style.color = 'var(--danger)';
@@ -1159,18 +1546,32 @@ export function importCanvas(file) {
             if (entry.isPlotted && entry.plottedRaw) {
                 const parsed = parseExpressionInput(entry.plottedRaw);
                 if (parsed) {
-                    const rebuilt = buildPlottedStroke(parsed, s.color, s.width, s.style);
-                    if (rebuilt) {
-                        normalizeStroke(rebuilt);
-                        resampleStroke(rebuilt);
-                        buildCatmullRomSpline(rebuilt);
-                        classifyCurve(rebuilt);
-                        recognizeExplicitForm(rebuilt);
-                        rebuilt.explicitForm = { type: 'plotted', eq: entry.plottedRaw, rmse: 0, raw: entry.plottedRaw };
-                        buildSnappedPoints(rebuilt);
-                        rebuilt.equationStrings = { explicit: entry.plottedRaw, x: null, y: null, note: '' };
-                        state.strokes.push(rebuilt);
-                        continue;
+                    const expr = parsed.formatted || entry.plottedRaw;
+                    if (parsed.type === 'implicit') {
+                        // Rebuild each connected component from the implicit equation
+                        const chains = buildImplicitStrokes(parsed, s.color, s.width, s.style);
+                        chains.forEach(stroke => {
+                            normalizeStroke(stroke); resampleStroke(stroke);
+                            buildCatmullRomSpline(stroke); classifyCurve(stroke);
+                            recognizeExplicitForm(stroke);
+                            stroke.explicitForm = { type: 'plotted', eq: expr, rmse: 0, raw: entry.plottedRaw };
+                            buildSnappedPoints(stroke);
+                            stroke.equationStrings = { explicit: expr, x: null, y: null, note: '' };
+                            state.strokes.push(stroke);
+                        });
+                        if (chains.length > 0) continue;
+                    } else {
+                        const rebuilt = buildPlottedStroke(parsed, s.color, s.width, s.style);
+                        if (rebuilt) {
+                            normalizeStroke(rebuilt); resampleStroke(rebuilt);
+                            buildCatmullRomSpline(rebuilt); classifyCurve(rebuilt);
+                            recognizeExplicitForm(rebuilt);
+                            rebuilt.explicitForm = { type: 'plotted', eq: expr, rmse: 0, raw: entry.plottedRaw };
+                            buildSnappedPoints(rebuilt);
+                            rebuilt.equationStrings = { explicit: expr, x: null, y: null, note: '' };
+                            state.strokes.push(rebuilt);
+                            continue;
+                        }
                     }
                 }
             }
@@ -1205,6 +1606,104 @@ export function importCanvas(file) {
         redraw();
     };
     reader.readAsText(file);
+}
+
+// ─── Manual Point Entry ──────────────────────────────────────────────────────
+
+export function openPointEntryBar() {
+    if (state.pointEntryBar) {
+        closePlotBar();
+        state.pointEntryBar.classList.remove('hidden');
+        state.isEnteringPoints = true;
+        state.manualPoints = [];
+        state.pointInput.focus();
+        const addPtsBtn = document.getElementById('add-pts-btn');
+        if (addPtsBtn) addPtsBtn.classList.add('active');
+    }
+}
+
+export function closePointEntryBar() {
+    if (state.pointEntryBar) {
+        state.pointEntryBar.classList.add('hidden');
+        state.isEnteringPoints = false;
+        state.manualPoints = [];
+        state.pointInput.value = '';
+        const addPtsBtn = document.getElementById('add-pts-btn');
+        if (addPtsBtn) addPtsBtn.classList.remove('active');
+        redraw();
+    }
+}
+
+export function addManualPoint(manualCoord) {
+    if (manualCoord) {
+        state.manualPoints.push({ x: manualCoord.x, y: manualCoord.y });
+        state.pointInput.focus();
+        redraw();
+        return;
+    }
+
+    const raw = state.pointInput.value.trim();
+    if (!raw) return;
+
+    // Parse coordinates: handles "1, 2", "(1, 2)", "1 2"
+    const cleaned = raw.replace(/[()]/g, '');
+    const parts = cleaned.split(/[\s,]+/).filter(Boolean);
+    if (parts.length < 2) {
+        state.pointInput.style.color = 'var(--danger)';
+        setTimeout(() => { state.pointInput.style.color = ''; }, 800);
+        return;
+    }
+
+    const x = parseFloat(parts[0]);
+    const yMath = parseFloat(parts[1]);
+    if (!isFinite(x) || !isFinite(yMath)) {
+        state.pointInput.style.color = 'var(--danger)';
+        setTimeout(() => { state.pointInput.style.color = ''; }, 800);
+        return;
+    }
+
+    // Standard math convention: y is up, but standard world points: y is down
+    const y = -yMath;
+    state.manualPoints.push({ x, y });
+    state.pointInput.value = '';
+    state.pointInput.focus();
+    redraw();
+}
+
+export function commitManualPoints() {
+    if (state.manualPoints.length < 2) {
+        if (state.manualPoints.length === 0) {
+            closePointEntryBar();
+        } else {
+            state.pointInput.placeholder = "Need at least 2 points";
+            setTimeout(() => { state.pointInput.placeholder = "e.g. 5, -2"; }, 1500);
+        }
+        return;
+    }
+
+    pushHistory();
+    const stroke = {
+        color: state.activeColor,
+        width: state.brushWidth,
+        style: state.activeStrokeStyle,
+        points: [...state.manualPoints],
+        isManualPoints: true
+    };
+
+    normalizeStroke(stroke);
+    resampleStroke(stroke);
+    buildCatmullRomSpline(stroke);
+    classifyCurve(stroke);
+    recognizeExplicitForm(stroke);
+    buildSnappedPoints(stroke);
+    generateEquationStrings(stroke);
+
+    state.strokes.push(stroke);
+    closePointEntryBar();
+    updateStrokeCount();
+    updateHint();
+    renderEquationPanel();
+    redraw();
 }
 
 export function exportLastStrokeAsCSV() {
@@ -1450,6 +1949,56 @@ export function initUI() {
             }
         });
     }
+
+    // Add-points button
+    const addPtsBtn = document.getElementById('add-pts-btn');
+    if (addPtsBtn) {
+        addPtsBtn.addEventListener('click', () => {
+            if (state.pointEntryBar && !state.pointEntryBar.classList.contains('hidden')) {
+                closePointEntryBar();
+            } else {
+                openPointEntryBar();
+            }
+        });
+    }
+
+    // Point entry bar listeners
+    if (state.pointInput) {
+        state.pointInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                if (state.pointInput.value.trim() === '') {
+                    commitManualPoints();
+                } else {
+                    addManualPoint();
+                }
+            }
+            if (e.key === 'Escape') closePointEntryBar();
+        });
+    }
+    if (state.pointAddBtn) state.pointAddBtn.addEventListener('click', addManualPoint);
+    if (state.pointDoneBtn) state.pointDoneBtn.addEventListener('click', commitManualPoints);
+
+    // Global click listener for auto-committing manual points if clicking outside
+    document.addEventListener('mousedown', (e) => {
+        if (!state.isEnteringPoints) return;
+        
+        const bar = state.pointEntryBar;
+        const addPtsBtn = document.getElementById('add-pts-btn');
+        const canvas = state.canvas;
+        
+        // If we click outside the bar, not on the toggle button, AND not on the canvas
+        if (bar && !bar.contains(e.target) && 
+            addPtsBtn && !addPtsBtn.contains(e.target) &&
+            canvas && !canvas.contains(e.target)) {
+            
+            if (state.manualPoints.length > 0) {
+                commitManualPoints();
+            } else {
+                closePointEntryBar();
+            }
+        }
+    });
 
     // Mode buttons
     if (state.modeDrawBtn) state.modeDrawBtn.addEventListener('click', () => setMode('draw'));
@@ -1924,19 +2473,20 @@ function _panToStrokeIfNecessary(idx) {
     const sMin = worldToScreen(minX, minY);
     const sMax = worldToScreen(maxX, maxY);
 
+    const W = cssW(), H = cssH();
     const pad = 40; // Screen-pixel padding for "already on screen" check
     const isVisible = (
         sMin.x >= pad &&
         sMin.y >= pad &&
-        sMax.x <= state.canvas.width - pad &&
-        sMax.y <= state.canvas.height - pad
+        sMax.x <= W - pad &&
+        sMax.y <= H - pad
     );
 
     if (!isVisible) {
         const centerX = (minX + maxX) / 2;
         const centerY = (minY + maxY) / 2;
-        const targetX = state.canvas.width / 2 - (centerX * state.scale);
-        const targetY = state.canvas.height / 2 - (centerY * state.scale);
+        const targetX = W / 2 - (centerX * state.scale);
+        const targetY = H / 2 - (centerY * state.scale);
         animatePanTo(targetX, targetY);
     }
 }
@@ -1965,6 +2515,8 @@ export function animatePanTo(targetX, targetY, duration = 400) {
             state._panAnimHandle = requestAnimationFrame(step);
         } else {
             state._panAnimHandle = null;
+            rebuildPlottedStrokes();
+            redraw();
         }
     }
     state._panAnimHandle = requestAnimationFrame(step);

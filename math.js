@@ -985,6 +985,11 @@ export function buildSnappedPoints(stroke) {
             const angle = (i / SAMPLES) * Math.PI * 2;
             snapped.push({ x: h + a * Math.cos(angle), y: k + b * Math.sin(angle) });
         }
+    } else if (type === 'plotted') {
+        // For plotted functions, the samples are already the exact mathematical points.
+        for (const p of stroke.points) {
+            snapped.push({ x: p.x, y: p.y });
+        }
     }
 
     if (snapped.length > 0) {
