@@ -2166,8 +2166,8 @@ kbd {
    ═══════════════════════════════════════════════════════════════ */
 
 :root {
-  --lg-shadow: 0 0 0 1px rgba(255,255,255,.45), 0 8px 32px rgba(0,0,0,.18);
-  --lg-shadow-hover: 0 0 0 1px rgba(255,255,255,.65), 0 12px 40px rgba(0,0,0,.22);
+  --lg-shadow: 0 0 0 1px rgba(255, 255, 255, .45), 0 8px 32px rgba(0, 0, 0, .18);
+  --lg-shadow-hover: 0 0 0 1px rgba(255, 255, 255, .65), 0 12px 40px rgba(0, 0, 0, .22);
 }
 
 /* Apply blur + distortion directly on the element */
@@ -2191,7 +2191,7 @@ kbd {
   -webkit-backdrop-filter: url(#glass-distortion) !important;
   filter: none !important;
   box-shadow: var(--lg-shadow) !important;
-  border: 1px solid rgba(255,255,255,.3) !important;
+  border: 1px solid rgba(255, 255, 255, .3) !important;
 }
 
 /* Frosted overlay + specular highlight via ::after */
@@ -2215,29 +2215,29 @@ kbd {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  background: rgba(255,255,255,.10);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.5);
+  background: rgba(255, 255, 255, .10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5);
   pointer-events: none;
   z-index: 0;
 }
 
 /* Content above overlay */
-.floating-island > *,
-#app-name-chip > *,
-#toolbar-left > *,
-#toolbar-right > *,
-#toolbar-top-right > *,
-#right-pane > *,
-#plot-bar > *,
-#point-entry-bar > *,
-#selection-panel > *,
-#image-panel > *,
-#shortcuts-popup > *,
-#erase-submode > *,
-.flyout-panel > *,
-#key-point-tooltip > *,
-#status-bar > *,
-#canvas-hint > * {
+.floating-island>*,
+#app-name-chip>*,
+#toolbar-left > *:not(#erase-submode),
+#toolbar-right>*,
+#toolbar-top-right>*,
+#right-pane>*,
+#plot-bar>*,
+#point-entry-bar>*,
+#selection-panel>*,
+#image-panel>*,
+#shortcuts-popup>*,
+#erase-submode>*,
+.flyout-panel>*,
+#key-point-tooltip>*,
+#status-bar>*,
+#canvas-hint>* {
   position: relative;
   z-index: 1;
 }
@@ -2247,7 +2247,7 @@ kbd {
 }
 
 #status-bar {
-  border-top: 1px solid rgba(255,255,255,.3) !important;
+  border-top: 1px solid rgba(255, 255, 255, .3) !important;
   border-left: none !important;
   border-right: none !important;
   border-bottom: none !important;
@@ -2268,6 +2268,7 @@ kbd {
   transition: background 0.18s ease, outline-color 0.18s ease,
     box-shadow 0.18s ease !important;
 }
+
 .eq-card:hover {
   background: rgba(255, 255, 255, 0.15) !important;
   outline-color: rgba(255, 255, 255, 0.45) !important;
@@ -2275,6 +2276,7 @@ kbd {
     inset 0 1px 0 rgba(255, 255, 255, 0.75),
     0 4px 14px rgba(30, 50, 80, 0.10) !important;
 }
+
 .eq-card.selected,
 .eq-card.editing {
   outline-color: var(--accent) !important;
@@ -2283,26 +2285,26 @@ kbd {
 
 /* ── Dark mode adjustments ────────────────────────────────────── */
 body.dark {
-  --lg-bg:           rgba(20, 28, 40, 0.30);
-  --lg-bg-hover:     rgba(30, 40, 58, 0.48);
-  --lg-border:       rgba(255, 255, 255, 0.14);
+  --lg-bg: rgba(20, 28, 40, 0.30);
+  --lg-bg-hover: rgba(30, 40, 58, 0.48);
+  --lg-border: rgba(255, 255, 255, 0.14);
   --lg-border-hover: rgba(255, 255, 255, 0.28);
   --lg-shadow:
     0 0 0 0.5px rgba(255, 255, 255, 0.18),
-    0 12px 40px rgba(0,  0,  0,   0.35),
-    0 3px  10px rgba(0,  0,  0,   0.20),
+    0 12px 40px rgba(0, 0, 0, 0.35),
+    0 3px 10px rgba(0, 0, 0, 0.20),
     inset 0 1.5px 0 rgba(255, 255, 255, 0.25),
-    inset 1px  0   0 rgba(255, 255, 255, 0.12),
-    inset 0 -1px   0 rgba(0,   0,   0,   0.15),
-    inset -1px 0   0 rgba(0,   0,   0,   0.10);
+    inset 1px 0 0 rgba(255, 255, 255, 0.12),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.15),
+    inset -1px 0 0 rgba(0, 0, 0, 0.10);
   --lg-shadow-hover:
     0 0 0 0.5px rgba(255, 255, 255, 0.28),
-    0 16px 52px rgba(0,  0,  0,   0.45),
-    0 4px  14px rgba(0,  0,  0,   0.28),
+    0 16px 52px rgba(0, 0, 0, 0.45),
+    0 4px 14px rgba(0, 0, 0, 0.28),
     inset 0 1.5px 0 rgba(255, 255, 255, 0.35),
-    inset 1px  0   0 rgba(255, 255, 255, 0.18),
-    inset 0 -1px   0 rgba(0,   0,   0,   0.18),
-    inset -1px 0   0 rgba(0,   0,   0,   0.12);
+    inset 1px 0 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+    inset -1px 0 0 rgba(0, 0, 0, 0.12);
 }
 
 body.dark .floating-island::before,
@@ -2318,11 +2320,9 @@ body.dark #erase-submode::before,
 body.dark .flyout-panel::before,
 body.dark #key-point-tooltip::before,
 body.dark #right-pane::before {
-  background: linear-gradient(
-    138deg,
-    rgba(255, 255, 255, 0.10) 0%,
-    rgba(255, 255, 255, 0.03) 30%,
-    transparent  55%,
-    rgba(255, 255, 255, 0.03) 100%
-  );
+  background: linear-gradient(138deg,
+      rgba(255, 255, 255, 0.10) 0%,
+      rgba(255, 255, 255, 0.03) 30%,
+      transparent 55%,
+      rgba(255, 255, 255, 0.03) 100%);
 }
