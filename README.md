@@ -1,5 +1,7 @@
 # PolySketch
 
+**[Live demo → manivardhan-k.github.io/PolySketch](https://manivardhan-k.github.io/PolySketch/)**
+
 Draw a curve freehand — get its equation. Type an equation — watch it appear. PolySketch runs entirely in the browser: no server, no build step, no dependencies to install beyond a single `npm install` for the dev server.
 
 It started as a curiosity project to see how far pure least-squares fitting could go in the browser. It ended up with full conic recognition, polynomial regression up to degree 8, Gemini-powered image tracing, and a physically-based liquid glass UI.
