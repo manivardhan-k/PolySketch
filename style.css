@@ -80,6 +80,77 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+@keyframes canvasEnter {
+  from {
+    opacity: 0;
+    filter: blur(8px);
+    scale: 1.05;
+  }
+
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    scale: 1;
+  }
+}
+
+@keyframes islandEnter {
+  from {
+    opacity: 0;
+    translate: 0 16px;
+    scale: 0.95;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+
+@keyframes popupEnter {
+  from {
+    opacity: 0;
+    scale: 0.85;
+  }
+
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes popupExit {
+  from {
+    opacity: 1;
+    scale: 1;
+  }
+
+  to {
+    opacity: 0;
+    scale: 0.85;
+  }
+}
+
+.closing {
+  animation: popupExit 0.15s ease-in both !important;
+  pointer-events: none !important;
+}
+
+#canvas-wrapper {
+  animation: canvasEnter 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+#right-pane-container {
+  animation: islandEnter 0.5s ease-out both;
+  border-radius: var(--radius-xl);
+}
+
+.floating-island,
+#status-bar {
+  animation: popupEnter 0.45s ease-out both;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -436,6 +507,7 @@ body {
 
 .flyout-panel.visible {
   display: flex !important;
+  animation: popupEnter 0.25s ease-out both;
 }
 
 /* Ensure flyouts stay within viewport on left side */
@@ -488,8 +560,8 @@ body {
 
 .sel-style-options {
   display: flex;
+  align-items: center;
   gap: 6px;
-  margin-top: 4px;
 }
 
 
@@ -524,13 +596,13 @@ body {
   display: flex;
   flex-direction: column;
   background: rgba(243, 248, 253, 0.58);
+  border-radius: var(--radius-xl);
   backdrop-filter: blur(26px);
   -webkit-backdrop-filter: blur(26px);
   border: 1px solid rgba(255, 255, 255, 0.48);
   box-shadow:
     0 2px 12px rgba(60, 80, 100, 0.10),
     inset 0 1px 0 rgba(255, 255, 255, 0.55);
-  border-radius: var(--radius-xl);
   overflow: hidden;
   flex-shrink: 0;
   transition: width 0.35s cubic-bezier(0.4, 0, 0.2, 1);
@@ -607,9 +679,9 @@ body {
   transform: translateY(-50%);
   width: 24px;
   height: 48px;
-  background: var(--surface-glass);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(246, 250, 254, 0.55);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
   outline: 1px solid var(--ghost-border);
   border: none;
   border-radius: var(--radius-md);
@@ -631,7 +703,7 @@ body {
 
 #toggle-right-pane:hover {
   color: var(--text-primary);
-  background: var(--surface-container-low);
+  background: rgba(246, 250, 254, 0.75);
 }
 
 /* Arrow points LEFT when pane is open (to close), RIGHT when collapsed (to open) */
@@ -652,6 +724,7 @@ body {
   border-bottom: 3px solid var(--ghost-border);
   background: transparent;
   flex-shrink: 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
 }
 
 .pane-title {
@@ -850,6 +923,7 @@ body {
   padding: 10px 12px;
   border-top: 1px solid var(--ghost-border);
   flex-shrink: 0;
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
 }
 
 #add-fn-btn,
@@ -1136,19 +1210,8 @@ body {
   outline: 1px solid rgba(154, 74, 42, 0.2);
   border-radius: calc(var(--radius-sm) + 4px);
   padding: 3px;
-  animation: fadeIn 0.18s ease;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: scale(0.95);
-  }
-
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+  transform-origin: left center;
+  animation: popupEnter 0.25s ease-out both;
 }
 
 .tool-btn--erase-sub {
@@ -1276,6 +1339,7 @@ body {
   pointer-events: none;
   user-select: none;
   transition: opacity 0.4s;
+  animation: popupEnter 0.3s ease-out both;
 
   /* Island background */
   z-index: 100;
@@ -1322,10 +1386,6 @@ body {
     opacity: 1;
     transform: scale(1.4);
   }
-}
-
-#canvas-hint.hidden {
-  opacity: 0;
 }
 
 /* ===================================================
@@ -1408,23 +1468,14 @@ body {
 /* ===================================================
    Plot Bar
    =================================================== */
-@keyframes plotBarEnter {
-  from {
-    opacity: 0;
-    transform: translateX(-50%) translateY(10px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-  }
-}
-
 #plot-bar {
   position: absolute;
   bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  width: max-content;
+  margin-inline: auto;
+  transform-origin: center bottom;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1440,7 +1491,7 @@ body {
     inset 0 1px 0 rgba(255, 255, 255, 0.58);
   z-index: 20;
   min-width: 420px;
-  animation: plotBarEnter 0.18s ease forwards;
+  animation: popupEnter 0.25s ease-out both;
   transition:
     background 0.25s ease,
     box-shadow 0.25s ease,
@@ -1455,15 +1506,7 @@ body {
     0 8px 26px rgba(60, 80, 100, 0.15),
     0 2px 6px rgba(60, 80, 100, 0.08),
     inset 0 1px 0 rgba(255, 255, 255, 0.82);
-  transform: translateX(-50%) translateY(-2px);
-}
-
-#plot-bar.hidden {
-  display: none;
-}
-
-#plot-bar.hidden {
-  display: none;
+  transform: translateY(-2px);
 }
 
 #plot-bar-prefix {
@@ -1545,8 +1588,11 @@ body {
 #point-entry-bar {
   position: absolute;
   bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  width: max-content;
+  margin-inline: auto;
+  transform-origin: center bottom;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1562,7 +1608,7 @@ body {
     inset 0 1px 0 rgba(255, 255, 255, 0.58);
   z-index: 20;
   min-width: 420px;
-  animation: plotBarEnter 0.18s ease forwards;
+  animation: popupEnter 0.25s ease-out both;
   transition: all 0.25s ease;
 }
 
@@ -1572,11 +1618,7 @@ body {
   box-shadow:
     0 8px 26px rgba(60, 80, 100, 0.15),
     inset 0 1px 0 rgba(255, 255, 255, 0.82);
-  transform: translateX(-50%) translateY(-2px);
-}
-
-#point-entry-bar.hidden {
-  display: none;
+  transform: translateY(-2px);
 }
 
 #point-bar-prefix {
@@ -1659,43 +1701,47 @@ body {
 /* ===================================================
    Selection Panel
    =================================================== */
-@keyframes selPanelEnter {
-  from {
-    opacity: 0;
-    transform: translateX(-50%) translateY(12px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-  }
-}
-
 #selection-panel {
   position: absolute;
   bottom: 74px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  width: max-content;
+  margin-inline: auto;
+  transform-origin: center bottom;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  background: rgba(240, 246, 252, 0.62);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.52);
+  background: rgba(240, 246, 252, 0.60);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.50);
   border-radius: var(--radius-xl);
   padding: 8px 14px;
   box-shadow:
-    0 4px 20px rgba(60, 80, 100, 0.14),
-    0 1px 4px rgba(60, 80, 100, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.60);
+    0 2px 10px rgba(60, 80, 100, 0.10),
+    0 1px 3px rgba(60, 80, 100, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.58);
   z-index: 20;
-  animation: selPanelEnter 0.15s ease forwards;
+  min-width: 420px;
+  animation: popupEnter 0.25s ease-out both;
   white-space: nowrap;
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease;
 }
 
-#selection-panel.hidden {
-  display: none;
+#selection-panel:hover {
+  background: rgba(240, 246, 252, 0.80);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 8px 26px rgba(60, 80, 100, 0.15),
+    0 2px 6px rgba(60, 80, 100, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  transform: translateY(-2px);
 }
 
 .sel-section {
@@ -1837,28 +1883,44 @@ body {
 #image-panel {
   position: absolute;
   bottom: 74px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  width: max-content;
+  margin-inline: auto;
+  transform-origin: center bottom;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  background: rgba(240, 246, 252, 0.62);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.52);
+  background: rgba(240, 246, 252, 0.60);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.50);
   border-radius: var(--radius-xl);
   padding: 8px 14px;
   box-shadow:
-    0 4px 20px rgba(60, 80, 100, 0.14),
-    0 1px 4px rgba(60, 80, 100, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.60);
+    0 2px 10px rgba(60, 80, 100, 0.10),
+    0 1px 3px rgba(60, 80, 100, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.58);
   z-index: 20;
-  animation: selPanelEnter 0.2s ease forwards;
+  min-width: 420px;
+  animation: popupEnter 0.25s ease-out both;
   white-space: nowrap;
+  transition:
+    background 0.25s ease,
+    box-shadow 0.25s ease,
+    border-color 0.25s ease,
+    transform 0.25s ease;
 }
 
-#image-panel.hidden {
-  display: none;
+#image-panel:hover {
+  background: rgba(240, 246, 252, 0.80);
+  border-color: rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 8px 26px rgba(60, 80, 100, 0.15),
+    0 2px 6px rgba(60, 80, 100, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  transform: translateY(-2px);
 }
 
 /* Reuse sel-brush-size styles for opacity slider */
@@ -1993,6 +2055,7 @@ body {
 
 #key-point-tooltip.visible {
   display: flex;
+  animation: popupEnter 0.25s ease-out both;
 }
 
 .kp-tooltip-label {
@@ -2032,23 +2095,141 @@ body {
     inset 0 1px 0 rgba(255, 255, 255, 0.58);
 
   padding: 16px;
-  animation: shortcutsEnter 0.18s ease forwards;
+  animation: popupEnter 0.25s ease-out both;
 }
 
-@keyframes shortcutsEnter {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+/* ===================================================
+   Settings Modal backdrop
+   =================================================== */
+@keyframes backdropEnter {
+  from { background: transparent; }
+  to   { background: rgba(0, 0, 0, 0.35); }
 }
 
-.shortcuts-popup.hidden {
-  display: none;
+@keyframes backdropExit {
+  from { background: rgba(0, 0, 0, 0.35); }
+  to   { background: transparent; }
+}
+
+#settings-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+  animation: backdropEnter 0.25s ease both;
+}
+
+#settings-modal.backdrop-exit {
+  animation: backdropExit 0.15s ease-in both;
+}
+
+/* ===================================================
+   Settings Modal Card
+   =================================================== */
+#settings-card {
+  position: relative;
+  width: 420px;
+  max-width: 90vw;
+  border-radius: var(--radius-xl);
+  padding: 28px 32px;
+  background: rgba(243, 248, 253, 0.831);
+  border: 1px solid rgba(255, 255, 255, 0.48);
+  box-shadow:
+    0 8px 32px rgba(60, 80, 100, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  animation: popupEnter 0.25s ease-out both;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+
+.settings-title {
+  font-family: var(--font-head);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.settings-close-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+  padding: 4px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.settings-close-btn:hover {
+  color: var(--text-primary);
+  background: var(--surface-container-low);
+}
+
+.settings-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.settings-row {
+  display: flex;
+  gap: 8px;
+}
+
+.settings-input {
+  flex: 1;
+  padding: 8px 12px;
+  border: 1px solid var(--ghost-border-hover);
+  border-radius: var(--radius-md);
+  background: var(--surface-container-low);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.settings-save-btn {
+  padding: 8px 16px;
+  background: linear-gradient(135deg, var(--accent-mid), var(--accent));
+  border: none;
+  border-radius: var(--radius-md);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.settings-save-btn:hover {
+  opacity: 0.88;
+}
+
+.settings-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 10px;
+  line-height: 1.7;
+}
+
+.settings-hint strong {
+  color: var(--text-secondary);
+}
+
+.settings-hint a {
+  color: var(--accent-light);
 }
 
 .shortcuts-header {
@@ -2176,7 +2357,6 @@ kbd {
 #toolbar-left,
 #toolbar-right,
 #toolbar-top-right,
-#right-pane,
 #plot-bar,
 #point-entry-bar,
 #selection-panel,
@@ -2186,7 +2366,9 @@ kbd {
 .flyout-panel,
 #key-point-tooltip,
 #status-bar,
-#canvas-hint {
+#toggle-right-pane,
+#canvas-hint,
+#settings-card {
   backdrop-filter: url(#glass-distortion) !important;
   -webkit-backdrop-filter: url(#glass-distortion) !important;
   filter: none !important;
@@ -2210,7 +2392,9 @@ kbd {
 .flyout-panel::after,
 #key-point-tooltip::after,
 #status-bar::after,
-#canvas-hint::after {
+#toggle-right-pane::after,
+#canvas-hint::after,
+#settings-card::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -2224,7 +2408,7 @@ kbd {
 /* Content above overlay */
 .floating-island>*,
 #app-name-chip>*,
-#toolbar-left > *:not(#erase-submode),
+#toolbar-left>*:not(#erase-submode),
 #toolbar-right>*,
 #toolbar-top-right>*,
 #right-pane>*,
@@ -2237,14 +2421,13 @@ kbd {
 .flyout-panel>*,
 #key-point-tooltip>*,
 #status-bar>*,
-#canvas-hint>* {
+#toggle-right-pane>*,
+#canvas-hint>*,
+#settings-card>* {
   position: relative;
   z-index: 1;
 }
 
-#right-pane {
-  border-radius: var(--radius-xl) !important;
-}
 
 #status-bar {
   border-top: 1px solid rgba(255, 255, 255, .3) !important;

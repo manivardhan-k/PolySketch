@@ -46,6 +46,23 @@ import {
     pointInSelectionBox,
 } from './renderer.js';
 
+// ─── Exit Animation Helper ───────────────────────────────────────────────────
+
+/** Plays the popupExit animation on `el`, then calls `done`. Re-entrant-safe. */
+function animateOut(el, done) {
+    if (!el || el.classList.contains('closing')) return;
+    let finished = false;
+    const finish = () => {
+        if (finished) return;
+        finished = true;
+        el.classList.remove('closing');
+        done();
+    };
+    el.classList.add('closing');
+    el.addEventListener('animationend', finish, { once: true });
+    setTimeout(finish, 250); // fallback in case animationend doesn't fire
+}
+
 // ─── Toast Notifications ─────────────────────────────────────────────────────
 
 /**
@@ -258,9 +275,10 @@ export function renderImagePanel() {
     const panel = document.getElementById('image-panel');
     if (!panel) return;
     if (state.mode !== 'cursor' || state.selectedImageIndex === null || !state.overlayImages[state.selectedImageIndex]) {
-        panel.classList.add('hidden');
+        animateOut(panel, () => panel.classList.add('hidden'));
         return;
     }
+    panel.classList.remove('closing');
     panel.classList.remove('hidden');
     const oi = state.overlayImages[state.selectedImageIndex];
     const slider = document.getElementById('img-opacity-slider');
@@ -346,7 +364,12 @@ export function setMode(newMode) {
     state.modeEraseBtn.setAttribute('aria-pressed', String(state.mode === 'erase'));
     state.modeCursorBtn.setAttribute('aria-pressed', String(state.mode === 'cursor'));
 
-    state.eraseSubmodeEl.classList.toggle('hidden', state.mode !== 'erase');
+    if (state.mode === 'erase') {
+        state.eraseSubmodeEl.classList.remove('closing');
+        state.eraseSubmodeEl.classList.remove('hidden');
+    } else {
+        animateOut(state.eraseSubmodeEl, () => state.eraseSubmodeEl.classList.add('hidden'));
+    }
 
     state.canvas.classList.remove('mode-draw', 'mode-erase', 'mode-erase-partial', 'mode-cursor');
     if (state.mode === 'erase') {
@@ -661,7 +684,8 @@ export function updateSelectionStyleActive(style) {
 export function renderSelectionPanel() {
     const panel = document.getElementById('selection-panel');
     if (!panel) return;
-    if (state.selectedIndices.size === 0) { panel.classList.add('hidden'); return; }
+    if (state.selectedIndices.size === 0) { animateOut(panel, () => panel.classList.add('hidden')); return; }
+    panel.classList.remove('closing');
     panel.classList.remove('hidden');
 
     const swatchContainer = document.getElementById('sel-color-swatches');
@@ -1449,6 +1473,7 @@ export function openPlotBar(prefillExpr, strokeIdx) {
         state.plotInput.focus();
         state.plotInput.select();
     } else {
+        state.plotBar.classList.remove('closing');
         state.plotBar.classList.remove('hidden');
         state.plotInput.focus();
         state.plotInput.select();
@@ -1461,7 +1486,7 @@ export function openPlotBar(prefillExpr, strokeIdx) {
 
 export function closePlotBar() {
     const wasEditing = state.editingStrokeIndex !== null;
-    state.plotBar.classList.add('hidden');
+    animateOut(state.plotBar, () => state.plotBar.classList.add('hidden'));
     state.plotInput.value = '';
     state.editingStrokeIndex = null;
     document.querySelectorAll('.eq-card.editing').forEach(c => c.classList.remove('editing'));
@@ -1674,6 +1699,7 @@ export function importCanvas(file) {
 export function openPointEntryBar() {
     if (state.pointEntryBar) {
         closePlotBar();
+        state.pointEntryBar.classList.remove('closing');
         state.pointEntryBar.classList.remove('hidden');
         state.isEnteringPoints = true;
         state.manualPoints = [];
@@ -1685,7 +1711,7 @@ export function openPointEntryBar() {
 
 export function closePointEntryBar() {
     if (state.pointEntryBar) {
-        state.pointEntryBar.classList.add('hidden');
+        animateOut(state.pointEntryBar, () => state.pointEntryBar.classList.add('hidden'));
         state.isEnteringPoints = false;
         state.manualPoints = [];
         state.pointInput.value = '';
@@ -2219,22 +2245,27 @@ export function initUI() {
         });
     });
 
+    const flyoutHide = (el) => { if (el) animateOut(el, () => el.classList.remove('visible')); };
+    const flyoutShow = (el) => { if (el) { el.classList.remove('closing'); el.classList.add('visible'); } };
+    const flyoutToggle = (el) => {
+        if (!el) return;
+        (el.classList.contains('visible') && !el.classList.contains('closing')) ? flyoutHide(el) : flyoutShow(el);
+    };
+
     if (state.colorBtn && state.palette) {
         state.colorBtn.addEventListener('click', (e) => {
             if (e.target.closest('.flyout-panel')) return;
-            state.palette.classList.toggle('visible');
-            if (state.brushControl) state.brushControl.classList.remove('visible');
-            const styleControl = document.getElementById('style-control');
-            if (styleControl) styleControl.classList.remove('visible');
+            flyoutToggle(state.palette);
+            flyoutHide(state.brushControl);
+            flyoutHide(document.getElementById('style-control'));
         });
     }
     if (state.brushBtn && state.brushControl) {
         state.brushBtn.addEventListener('click', (e) => {
             if (e.target.closest('.flyout-panel')) return;
-            state.brushControl.classList.toggle('visible');
-            if (state.palette) state.palette.classList.remove('visible');
-            const styleControl = document.getElementById('style-control');
-            if (styleControl) styleControl.classList.remove('visible');
+            flyoutToggle(state.brushControl);
+            flyoutHide(state.palette);
+            flyoutHide(document.getElementById('style-control'));
         });
     }
 
@@ -2243,9 +2274,9 @@ export function initUI() {
     if (styleBtn && styleControl) {
         styleBtn.addEventListener('click', (e) => {
             if (e.target.closest('.flyout-panel')) return;
-            styleControl.classList.toggle('visible');
-            if (state.palette) state.palette.classList.remove('visible');
-            if (state.brushControl) state.brushControl.classList.remove('visible');
+            flyoutToggle(styleControl);
+            flyoutHide(state.palette);
+            flyoutHide(state.brushControl);
         });
     }
 
@@ -2253,7 +2284,7 @@ export function initUI() {
     styleDots.forEach(dot => {
         dot.addEventListener('click', () => {
             setActiveStrokeStyle(dot.dataset.style);
-            if (styleControl) styleControl.classList.remove('visible');
+            flyoutHide(styleControl);
         });
     });
 
@@ -2266,11 +2297,11 @@ export function initUI() {
         });
     });
     document.addEventListener('click', (e) => {
-        if (state.palette && state.colorBtn && !state.colorBtn.contains(e.target)) { state.isPickingColor = false; state.palette.classList.remove('visible'); }
-        if (state.brushControl && state.brushBtn && !state.brushBtn.contains(e.target)) state.brushControl.classList.remove('visible');
+        if (state.palette && state.colorBtn && !state.colorBtn.contains(e.target)) { state.isPickingColor = false; flyoutHide(state.palette); }
+        if (state.brushControl && state.brushBtn && !state.brushBtn.contains(e.target)) flyoutHide(state.brushControl);
         const styleBtn = document.getElementById('style-btn');
         const styleControl = document.getElementById('style-control');
-        if (styleControl && styleBtn && !styleBtn.contains(e.target)) styleControl.classList.remove('visible');
+        if (styleControl && styleBtn && !styleBtn.contains(e.target)) flyoutHide(styleControl);
     });
 
     if (state.brushSlider) {
@@ -2444,14 +2475,22 @@ export function initUI() {
     const keySaveBtn = document.getElementById('gemini-key-save');
 
     if (modal && settingsBtn) {
+        const settingsCard = document.getElementById('settings-card');
         keyInput.value = '';
         settingsBtn.addEventListener('click', () => {
             keyInput.value = '';
+            if (settingsCard) settingsCard.classList.remove('closing');
+            modal.classList.remove('backdrop-exit');
             modal.classList.remove('hidden');
-            modal.style.display = 'flex';
             setTimeout(() => keyInput.focus(), 50);
         });
-        const closeModal = () => { modal.classList.add('hidden'); modal.style.display = ''; };
+        const closeModal = () => {
+            modal.classList.add('backdrop-exit');
+            animateOut(settingsCard, () => {
+                modal.classList.remove('backdrop-exit');
+                modal.classList.add('hidden');
+            });
+        };
         settingsClose.addEventListener('click', closeModal);
         modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
         document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
@@ -2506,14 +2545,20 @@ export function initUI() {
     const appNameChip = document.getElementById('app-name-chip');
     if (appNameChip && shortcutsPopup && shortcutsClose) {
         appNameChip.style.cursor = 'pointer';
+        const hideShortcuts = () => animateOut(shortcutsPopup, () => shortcutsPopup.classList.add('hidden'));
         appNameChip.addEventListener('click', (e) => {
             if (e.target.closest('#shortcuts-popup')) return;
             e.stopPropagation();
-            shortcutsPopup.classList.toggle('hidden');
+            if (shortcutsPopup.classList.contains('hidden') || shortcutsPopup.classList.contains('closing')) {
+                shortcutsPopup.classList.remove('closing');
+                shortcutsPopup.classList.remove('hidden');
+            } else {
+                hideShortcuts();
+            }
         });
-        shortcutsClose.addEventListener('click', (e) => { e.stopPropagation(); shortcutsPopup.classList.add('hidden'); });
-        document.addEventListener('click', (e) => { if (!appNameChip.contains(e.target)) shortcutsPopup.classList.add('hidden'); });
-        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') shortcutsPopup.classList.add('hidden'); });
+        shortcutsClose.addEventListener('click', (e) => { e.stopPropagation(); hideShortcuts(); });
+        document.addEventListener('click', (e) => { if (!appNameChip.contains(e.target)) hideShortcuts(); });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideShortcuts(); });
     }
 
 }
