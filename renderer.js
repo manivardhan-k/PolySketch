@@ -7,7 +7,7 @@
  * Dependency order: math.js ← renderer.js ← ui.js ← app.js
  */
 
-import { state, newImgId } from './state.js';
+import { state } from './state.js';
 
 import { evaluatePolynomial, computeKeyPoints } from './math.js';
 
@@ -400,6 +400,7 @@ export function renderStroke(stroke) {
     applyStrokeStyle(state.ctx, style, stroke.width, state.scale);
 
     if (stroke.points.length < 2) {
+        if (stroke.points.length === 0) { state.ctx.restore(); return; }
         state.ctx.beginPath();
         state.ctx.arc(stroke.points[0].x, stroke.points[0].y, stroke.width / (2 * state.scale), 0, Math.PI * 2);
         state.ctx.fill();

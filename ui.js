@@ -1054,7 +1054,7 @@ function _compileImplicitFn(lhsStr, rhsStr) {
         const rhsC = mathjs.compile(rhsStr);
         // Validate
         const test = lhsC.evaluate(scope) - rhsC.evaluate(scope);
-        if (!isFinite(test) && !isNaN(test)) return null;
+        if (!isFinite(test)) return null;
         return (x, y) => {
             scope.x = x; scope.y = y;
             try {
