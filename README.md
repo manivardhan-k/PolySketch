@@ -16,7 +16,7 @@ It started as a curiosity project to see how far pure least-squares fitting coul
 | **Equation plotting** | Type any expression (`sin(x) + x^2/3`, `x^2 + y^2 = 25`, `y = log(x)`) and plot it on the canvas |
 | **Implicit curves** | Marching-squares isoline tracer handles arbitrary `f(x, y) = g(x, y)` |
 | **Key points** | Roots, vertex, intercepts, and extrema rendered as labelled dots on the canvas |
-| **Image tracing** | Import a photo → click Trace → Gemini 2.5 Flash extracts curves as equations |
+| **Image tracing** | Import a photo → click Trace → Gemini 3.5 Flash-Lite extracts curves as equations |
 | **Manual point entry** | Type or click coordinates to define a curve from exact points |
 | **CSV import / export** | Round-trip strokes as CSV; Catmull-Rom spline interpolation preserves exact knots |
 | **Canvas export** | Save the full canvas (strokes + images) as JSON and reload it later |
@@ -32,7 +32,7 @@ It started as a curiosity project to see how far pure least-squares fitting coul
 | Language | Vanilla ES2022 (no framework, no transpiler) |
 | Module system | Native ES modules — `<script type="module">` |
 | Math parsing | [mathjs 13](https://mathjs.org/) via `esm.sh` CDN |
-| AI tracing | [Google Gemini API](https://ai.google.dev/) — `gemini-2.5-flash` via `@google/genai` |
+| AI tracing | [Google Gemini API](https://ai.google.dev/) — `gemini-3.5-flash-lite` via `@google/genai` |
 | Rendering | HTML5 Canvas 2D API |
 | Glass effect | SVG `<feDisplacementMap>` + `backdrop-filter: url(#…)` (Chromium-only) |
 | Build tooling | None — served as static files |
@@ -91,10 +91,10 @@ Open `http://localhost:8080` in Chrome.
 
 ### 4. Gemini API key (optional — image tracing only)
 
-1. Get a free key at [aistudio.google.com](https://aistudio.google.com)
-2. Open the app → Settings → paste your key
+1. Create a dedicated key in [Google AI Studio](https://aistudio.google.com/api-keys). To stay on the free tier, verify the project shows **Free tier** and leave billing disabled.
+2. Open **Settings**, paste your own key and select **Save**. The key stays in this tab’s `sessionStorage`. Never add a key to the source files.
 
-The key is stored only in `sessionStorage` and sent only to Google's API.
+Drawing and plotting work without a key. Only **Trace curves** sends the selected image to Google. Each click makes one request with interaction storage disabled and no automatic retries.
 
 ---
 
@@ -137,7 +137,7 @@ Plotted strokes rebuild on every zoom or pan event.
 ### Image tracing (Gemini)
 
 1. Import any PNG or JPEG.
-2. Click **Trace** — the image is encoded as base64 and sent to `gemini-2.5-flash` with a structured prompt requesting a JSON array of curves.
+2. Click **Trace** — the image is encoded as base64 and sent to `gemini-3.5-flash-lite` with a structured prompt requesting a JSON array of curves.
 3. Gemini returns `{"kind":"explicit","equation":"y = …"}` or `{"kind":"implicit","cx":…,"ry":…}` objects.
 4. Each is parsed and plotted via the standard pipeline.
 
@@ -189,7 +189,7 @@ The map drives an SVG `<feDisplacementMap>` applied via `backdrop-filter: url(#g
 ## Credits
 
 - **[mathjs](https://mathjs.org/)** — expression parsing and evaluation (MIT)
-- **[Google Gemini API](https://ai.google.dev/)** — image-to-equation tracing via `gemini-2.5-flash`
+- **[Google Gemini API](https://ai.google.dev/)** — image-to-equation tracing via `gemini-3.5-flash-lite`
 - **Liquid glass displacement map** — squircle lens refraction math adapted from [kube.io — Liquid Glass in CSS/SVG](https://kube.io/blog/liquid-glass-css-svg) and [rdev/liquid-glass-react](https://github.com/rdev/liquid-glass-react)
 - **Glass UI layer architecture** — backdrop-filter layering pattern from [Snipzy liquid glass sidebar](https://snipzy.dev/snippets/liquid-glass-sidebar.html)
 

@@ -1866,25 +1866,39 @@ Example output:
 ]`;
 
     try {
-        const { GoogleGenAI } = await import('https://esm.sh/@google/genai');
         const apiKey = sessionStorage.getItem('gemini_api_key');
         if (!apiKey) {
             document.getElementById('settings-btn')?.click();
             showToast('No Gemini API key found. Add yours in Settings.', 'warning', 5000);
-            throw new Error('No Gemini API key set.');
+            return;
         }
+        const { GoogleGenAI } = await import('https://esm.sh/@google/genai@2.30.0');
         const ai = new GoogleGenAI({ apiKey });
-        const result = await ai.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents: [{
-                role: 'user', parts: [
-                    { text: TRACE_PROMPT },
-                    { inlineData: { mimeType: 'image/jpeg', data: base64 } },
-                ]
-            }],
-        });
+        const result = await ai.interactions.create({
+            model: 'gemini-3.5-flash-lite',
+            store: false,
+            input: [
+                { type: 'text', text: TRACE_PROMPT },
+                { type: 'image', mime_type: 'image/jpeg', data: base64 },
+            ],
+            response_format: {
+                type: 'text', mime_type: 'application/json',
+                schema: {
+                    type: 'array', items: {
+                        type: 'object',
+                        properties: {
+                            kind: { type: 'string', enum: ['explicit', 'implicit'] },
+                            type: { type: 'string' }, equation: { type: 'string' },
+                            cx: { type: 'number' }, cy: { type: 'number' },
+                            rx: { type: 'number' }, ry: { type: 'number' },
+                        },
+                        required: ['kind', 'type'],
+                    },
+                },
+            },
+        }, { timeout: 45000, maxRetries: 0 });
 
-        const curves = JSON.parse((result.text || '').replace(/```json|```/g, '').trim());
+        const curves = JSON.parse(result.output_text || '[]');
         if (!Array.isArray(curves) || curves.length === 0) throw new Error('No curves detected in this image.');
 
         pushHistory();
@@ -1892,10 +1906,11 @@ Example output:
         let added = 0;
 
         curves.forEach((curve, i) => {
+            if (!curve || typeof curve !== 'object') return;
             const color = TRACE_COLORS[i % TRACE_COLORS.length];
 
             if (curve.kind === 'explicit') {
-                const expr = (curve.equation || '').trim();
+                const expr = typeof curve.equation === 'string' ? curve.equation.trim() : '';
                 if (!expr) return;
                 const parsed = parseExpressionInput(expr);
                 if (!parsed) { console.warn('[Trace] Could not parse expression:', expr); return; }
@@ -1937,9 +1952,8 @@ Example output:
             }
 
             if (curve.kind === 'implicit') {
-                const cx = Number(curve.cx ?? 0), cy = Number(curve.cy ?? 0);
-                const rx = Math.abs(Number(curve.rx ?? 1)), ry = Math.abs(Number(curve.ry ?? 1));
-                if (!isFinite(cx) || !isFinite(cy) || rx < 1e-6 || ry < 1e-6) return;
+                const { cx, cy, rx, ry } = curve;
+                if (![cx, cy, rx, ry].every(Number.isFinite) || rx < 1e-6 || ry < 1e-6) return;
                 const points = [];
                 for (let s = 0; s <= 200; s++) {
                     const theta = (s / 200) * Math.PI * 2;
@@ -1957,43 +1971,18 @@ Example output:
         updateStrokeCount(); updateHint(); renderEquationPanel(); redraw();
 
     } catch (err) {
-        console.error('[Draw2Function] traceImageCurves error:', err);
-        const msg = (err.message || '').toLowerCase();
-        const errStr = String(err).toLowerCase();
-        const status = err.status || err.statusCode || err.code || 0;
-        const isNoKey = msg.includes('no gemini api key set');
-        const isInvalidKey = status === 400 || status === 401 ||
-            msg.includes('api_key_invalid') || msg.includes('invalid api key') ||
-            msg.includes('api key not valid') || msg.includes('api_key') ||
-            msg.includes('invalid_api_key') || msg.includes('unauthorized') ||
-            msg.includes('unauthenticated') || errStr.includes('api_key_invalid') ||
-            errStr.includes('invalid_api_key') || errStr.includes('api key') ||
-            errStr.includes('[400]') || errStr.includes('[401]');
-
-        if (!isNoKey) {
-            let toastMsg, toastType;
-            if (isInvalidKey) {
-                toastMsg = 'Invalid API key. Please check your Gemini key in Settings.';
-                toastType = 'error';
-                setTimeout(() => document.getElementById('settings-btn')?.click(), 400);
-            } else if (status === 403 || msg.includes('permission') || msg.includes('forbidden') || msg.includes('quota') || errStr.includes('[403]')) {
-                toastMsg = 'API access denied or quota exceeded. Check your Gemini key permissions.'; toastType = 'error';
-            } else if (status === 429 || msg.includes('rate limit') || msg.includes('resource_exhausted') || msg.includes('too many requests') || errStr.includes('[429]')) {
-                toastMsg = 'Rate limit reached. Wait a moment and try again.'; toastType = 'warning';
-            } else if (status >= 500 || msg.includes('internal') || msg.includes('server error') || msg.includes('unavailable')) {
-                toastMsg = 'Gemini service error. Please try again in a moment.'; toastType = 'warning';
-            } else if (msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('network')) {
-                toastMsg = 'Network error. Check your internet connection and try again.'; toastType = 'warning';
-            } else if (msg.includes('no curves detected')) {
-                toastMsg = 'No curves detected in this image. Try uploading a clearer graph.'; toastType = 'info';
-            } else if (msg.includes('could not be plotted')) {
-                toastMsg = 'Curves were detected but could not be plotted. Check the console for details.'; toastType = 'warning';
-            } else if (msg.includes('json') || msg.includes('parse') || msg.includes('unexpected token')) {
-                toastMsg = 'Unexpected response from Gemini. Please try again.'; toastType = 'warning';
-            } else {
-                toastMsg = 'Curve detection failed: ' + (err.message || 'Unknown error'); toastType = 'error';
-            }
-            showToast(toastMsg, toastType, 6000);
+        // Never display the provider's raw error or request headers.
+        const status = err.status || err.statusCode || err.code;
+        if (status === 401 || /api.key.invalid|invalid api key|api key not valid/i.test(err.message)) {
+            showToast('Invalid API key. Check your Gemini key in Settings.', 'error', 6000);
+        } else if (status === 403) {
+            showToast('Gemini access denied. Check your key permissions.', 'error', 6000);
+        } else if (status === 429) {
+            showToast('Gemini quota reached. Try again later.', 'warning', 6000);
+        } else if (err instanceof SyntaxError || /no curves|could not be plotted/i.test(err.message)) {
+            showToast('No usable curves found. Try a clearer graph.', 'info', 6000);
+        } else {
+            showToast('Could not trace the image. Check your connection and try again.', 'error', 6000);
         }
     } finally {
         if (btn) { btn.textContent = 'Trace curves'; btn.disabled = false; }
