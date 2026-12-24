@@ -274,8 +274,14 @@ export function findImageHandle(oi, px, py) {
 export function renderImagePanel() {
     const panel = document.getElementById('image-panel');
     if (!panel) return;
-    if (state.mode !== 'cursor' || state.selectedImageIndex === null || !state.overlayImages[state.selectedImageIndex]) {
-        animateOut(panel, () => panel.classList.add('hidden'));
+    const hasImage = () => state.mode === 'cursor' && state.overlayImages[state.selectedImageIndex];
+    if (!hasImage()) {
+        if (!panel.classList.contains('hidden')) {
+            animateOut(panel, () => {
+                // A new image can be selected while the previous panel is closing.
+                if (!hasImage()) panel.classList.add('hidden');
+            });
+        }
         return;
     }
     panel.classList.remove('closing');
