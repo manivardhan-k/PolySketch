@@ -1,13 +1,17 @@
 /**
  * math.js — Draw2Function pure computation layer
  *
- * No DOM access. No state reads. No side-effects beyond the stroke object
+ * Reads the numerics flags. No DOM access or side effects beyond the stroke
  * passed into each function. Safe to import anywhere and unit-test in isolation.
  *
  * Dependency order: math.js ← renderer.js ← ui.js ← app.js
  */
 
-
+import { state } from './state.js';
+import {
+    qrSolve, ridgeSolve, fitConicFitzgibbon, conicCanonicalForm, polyRoots,
+    selectDegreeBIC, chebyshevToMonomial,
+} from './numerics.js';
 
 // ─── Polynomial Evaluation ────────────────────────────────────────────────────
 
@@ -51,12 +55,24 @@ export function buildDesignMatrix(samples, degree) {
 }
 
 /**
- * Solve the least-squares normal equations  AᵀA · c = Aᵀb
- * using Gaussian elimination with partial pivoting.
+ * Solve least squares with QR by default. Ridge and the original normal
+ * equations are available through the debug flags.
  *
  * Returns an array of `cols` coefficients, or null if the matrix is singular.
  */
 export function solveLeastSquares(A, N, cols, b) {
+    const bArr = b instanceof Float64Array ? b : Float64Array.from(b);
+    if (state.numericsFlags?.useRidge) {
+        const lambda = state.numericsFlags.ridgeLambda ?? 1e-4;
+        return ridgeSolve(A, N, cols, bArr, lambda);
+    }
+    if (state.numericsFlags?.useQR) {
+        return qrSolve(A, N, cols, bArr);
+    }
+    return solveNormalEquations(A, N, cols, b);
+}
+
+function solveNormalEquations(A, N, cols, b) {
     const ATA = new Float64Array(cols * cols);
     const ATb = new Float64Array(cols);
 
@@ -619,6 +635,9 @@ export function eqToTypable(eq, orientation) {
         .replace(/\u2074/g, '^4')
         .replace(/\u2075/g, '^5')
         .replace(/\u2076/g, '^6')
+        .replace(/\u2077/g, '^7')
+        .replace(/\u2078/g, '^8')
+        .replace(/(sin|cos)\((-?[\d.]+)°\)/g, '$1($2*pi/180)')
         .replace(/\*t/g, '*' + indep)
         .replace(/\bt\b/g, indep)
         .replace(/x\(u\)|y\(u\)/g, '')
@@ -705,6 +724,12 @@ export function generateEquationStrings(stroke) {
 
 // ─── Step 3.2 / B–D: Explicit Form Recognition ───────────────────────────────
 
+const POLYNOMIAL_TYPES = ['line', 'parabola', 'cubic', 'quartic', 'quintic', 'degree-6', 'degree-7', 'degree-8'];
+
+function polynomialDegree(type) {
+    return POLYNOMIAL_TYPES.indexOf(type.replace(/-x$/, '')) + 1;
+}
+
 /**
  * Attempt to classify a stroke into a named explicit mathematical form.
  * Sets stroke.explicitForm = { type, eq, rmse } or null.
@@ -779,46 +804,88 @@ export function recognizeExplicitForm(stroke) {
 
     // ── Step C: Circle & Ellipse detection ───────────────────────────────────
     if (stroke.curveType === 'closed') {
-        const xMin = Math.min(...pts.map(p => p.x));
-        const xMax = Math.max(...pts.map(p => p.x));
-        const yMin = Math.min(...pts.map(p => p.y));
-        const yMax = Math.max(...pts.map(p => p.y));
-
-        const h = (xMin + xMax) / 2;
-        const k = (yMin + yMax) / 2;
-        const a = (xMax - xMin) / 2;
-        const b = (yMax - yMin) / 2;
-
-        if (a > 0.1 && b > 0.1) {
-            // Algebraic distance RMSE (dimensionless, normalized by semi-axes)
-            const rmse = Math.sqrt(
-                pts.reduce((s, p) => {
-                    const ex = (p.x - h) / a;
-                    const ey = (p.y - k) / b;
-                    return s + (ex * ex + ey * ey - 1) ** 2;
-                }, 0) / pts.length
-            );
-
-            if (rmse < 0.12) {
-                const kDisp = -k; // screen y → math y
-                const hPart = Math.abs(h) < 0.0005 ? 'x' : h > 0 ? `(x \u2212 ${fmtN(h)})` : `(x + ${fmtN(-h)})`;
-                const kPart = Math.abs(kDisp) < 0.0005 ? 'y' : kDisp > 0 ? `(y \u2212 ${fmtN(kDisp)})` : `(y + ${fmtN(-kDisp)})`;
-
-                if (Math.abs(a - b) / Math.max(a, b) < 0.15) {
-                    const r = (a + b) / 2;
-                    stroke.explicitForm = {
-                        type: 'circle',
-                        eq: `${hPart}\u00b2 + ${kPart}\u00b2 = ${fmtN(r * r)}`,
-                        rmse,
-                    };
-                } else {
-                    stroke.explicitForm = {
-                        type: 'ellipse',
-                        eq: `${hPart}\u00b2 / ${fmtN(a * a)} + ${kPart}\u00b2 / ${fmtN(b * b)} = 1`,
-                        rmse,
-                    };
+        if (state.numericsFlags?.useFitzgibbon) {
+            const conic = fitConicFitzgibbon(pts);
+            if (conic) {
+                const c = conicCanonicalForm(conic);
+                if (c.kind === 'ellipse' && isFinite(c.a) && isFinite(c.b) && c.a > 0.1 && c.b > 0.1) {
+                    let totalSqErr = 0;
+                    for (const p of pts) {
+                        const dx = p.x - c.cx, dy = p.y - c.cy;
+                        const ct = Math.cos(-c.theta), st = Math.sin(-c.theta);
+                        const xr = ct * dx - st * dy, yr = st * dx + ct * dy;
+                        totalSqErr += ((xr / c.a) ** 2 + (yr / c.b) ** 2 - 1) ** 2;
+                    }
+                    const rmse = Math.sqrt(totalSqErr / pts.length);
+                    if (rmse < 0.15) {
+                        const isCircle = Math.abs(c.a - c.b) / Math.max(c.a, c.b) < 0.10;
+                        // Use the same radius for the displayed and snapped circle.
+                        if (isCircle) c.a = c.b = (c.a + c.b) / 2;
+                        const cxDisp = c.cx, cyDisp = -c.cy;
+                        const xPart = Math.abs(cxDisp) < 0.005 ? 'x'
+                            : cxDisp > 0 ? `(x − ${fmtN(cxDisp)})` : `(x + ${fmtN(-cxDisp)})`;
+                        const yPart = Math.abs(cyDisp) < 0.005 ? 'y'
+                            : cyDisp > 0 ? `(y − ${fmtN(cyDisp)})` : `(y + ${fmtN(-cyDisp)})`;
+                        const a2F = fmtN(c.a * c.a), b2F = fmtN(c.b * c.b);
+                        // An ellipse is unchanged by 180° rotation. World y points down.
+                        const angle = Math.atan2(-Math.sin(c.theta), Math.cos(c.theta));
+                        const degrees = ((angle * 180 / Math.PI + 270) % 180) - 90;
+                        const t = fmtN(degrees);
+                        let eq;
+                        if (isCircle) eq = `${xPart}² + ${yPart}² = ${a2F}`;
+                        else if (Math.abs(degrees) < 0.05) eq = `${xPart}² / ${a2F} + ${yPart}² / ${b2F} = 1`;
+                        else if (Math.abs(degrees) > 89.95) eq = `${xPart}² / ${b2F} + ${yPart}² / ${a2F} = 1`;
+                        else eq = `(${xPart}·cos(${t}°) + ${yPart}·sin(${t}°))² / ${a2F} + (−${xPart}·sin(${t}°) + ${yPart}·cos(${t}°))² / ${b2F} = 1`;
+                        stroke.explicitForm = { type: isCircle ? 'circle' : 'ellipse', eq, rmse, conic: c };
+                        return;
+                    }
                 }
-                return;
+            }
+        }
+
+        // Legacy bbox-heuristic path (axis-aligned only)
+        {
+            const xMin = Math.min(...pts.map(p => p.x));
+            const xMax = Math.max(...pts.map(p => p.x));
+            const yMin = Math.min(...pts.map(p => p.y));
+            const yMax = Math.max(...pts.map(p => p.y));
+
+            const h = (xMin + xMax) / 2;
+            const k = (yMin + yMax) / 2;
+            const a = (xMax - xMin) / 2;
+            const b = (yMax - yMin) / 2;
+
+            if (a > 0.1 && b > 0.1) {
+                // Algebraic distance RMSE (dimensionless, normalized by semi-axes)
+                const rmse = Math.sqrt(
+                    pts.reduce((s, p) => {
+                        const ex = (p.x - h) / a;
+                        const ey = (p.y - k) / b;
+                        return s + (ex * ex + ey * ey - 1) ** 2;
+                    }, 0) / pts.length
+                );
+
+                if (rmse < 0.12) {
+                    const kDisp = -k; // screen y → math y
+                    const hPart = Math.abs(h) < 0.0005 ? 'x' : h > 0 ? `(x − ${fmtN(h)})` : `(x + ${fmtN(-h)})`;
+                    const kPart = Math.abs(kDisp) < 0.0005 ? 'y' : kDisp > 0 ? `(y − ${fmtN(kDisp)})` : `(y + ${fmtN(-kDisp)})`;
+
+                    if (Math.abs(a - b) / Math.max(a, b) < 0.15) {
+                        const r = (a + b) / 2;
+                        stroke.explicitForm = {
+                            type: 'circle',
+                            eq: `${hPart}² + ${kPart}² = ${fmtN(r * r)}`,
+                            rmse,
+                        };
+                    } else {
+                        stroke.explicitForm = {
+                            type: 'ellipse',
+                            eq: `${hPart}² / ${fmtN(a * a)} + ${kPart}² / ${fmtN(b * b)} = 1`,
+                            rmse,
+                        };
+                    }
+                    return;
+                }
             }
         }
     }
@@ -833,6 +900,15 @@ export function recognizeExplicitForm(stroke) {
             // For exact inputs: try degree = n-1 first (exact interpolation).
             // For drawn strokes: max degree 3 with RMSE threshold.
             const maxDeg = exactInput ? Math.min(n - 1, 8) : 3;
+
+            if (state.numericsFlags?.useBIC) {
+                const bic = selectDegreeBIC(independent, dependent, maxDeg);
+                if (!bic.coeffs) return null;
+                const monoCoeffs = chebyshevToMonomial(bic.coeffs);
+                const remap = remapChebyshevToMonomialOnX(monoCoeffs, bic.fwd);
+                const rmse = Math.sqrt(bic.sse / n);
+                return { deg: bic.degree, coeffs: remap, rmse, bicSelected: true };
+            }
 
             const fits = [];
             for (let deg = 1; deg <= maxDeg; deg++) {
@@ -878,7 +954,7 @@ export function recognizeExplicitForm(stroke) {
         // For exact inputs: only try yx if xy fails or is clearly worse.
         // This prevents the ambiguous case where both give RMSE≈0 and floating-point
         // noise picks the wrong orientation.
-        const xyGood = fitXY && (exactInput ? fitXY.rmse < 1e-6 : fitXY.rmse <= POLY_THRESH);
+        const xyGood = fitXY && (exactInput ? fitXY.rmse < 1e-6 : (fitXY.bicSelected || fitXY.rmse <= POLY_THRESH));
         const fitYX = xyGood ? null : tryPolyFit('yx');
 
         const fit = (fitXY && (!fitYX || fitXY.rmse <= fitYX.rmse))
@@ -886,7 +962,8 @@ export function recognizeExplicitForm(stroke) {
             : fitYX ? { ...fitYX, orientation: 'yx' } : null;
 
         // For exact inputs, accept any fit (RMSE should be ~0). For drawn, use threshold.
-        const fitThresh = exactInput ? Infinity : POLY_THRESH;
+        // BIC has its own complexity penalty — bypass RMSE gate when it selected the fit.
+        const fitThresh = (exactInput || fit?.bicSelected) ? Infinity : POLY_THRESH;
         if (fit && fit.rmse <= fitThresh) {
             const coeffs = fit.coeffs;
             const deg = fit.deg;
@@ -920,16 +997,10 @@ export function recognizeExplicitForm(stroke) {
                 return eq;
             }
 
-            let eq, type;
-            if (fit.orientation === 'xy') {
-                const typeNames = ['line', 'parabola', 'cubic', 'quartic', 'quintic', 'degree-6', 'degree-7', 'degree-8'];
-                type = typeNames[deg - 1] || `degree-${deg}`;
-                eq = buildPolyEq('y', 'x', coeffs, true, false);
-            } else {
-                const typeNames = ['line', 'parabola-x', 'cubic-x', 'quartic-x', 'quintic-x', 'degree-6-x', 'degree-7-x', 'degree-8-x'];
-                type = typeNames[deg - 1] || `degree-${deg}-x`;
-                eq = buildPolyEq('x', 'y', coeffs, false, true);
-            }
+            const xy = fit.orientation === 'xy';
+            const type = POLYNOMIAL_TYPES[deg - 1] + (!xy && deg > 1 ? '-x' : '');
+            const eq = xy ? buildPolyEq('y', 'x', coeffs, true, false)
+                : buildPolyEq('x', 'y', coeffs, false, true);
 
             if (deg > 1 || !stroke.explicitForm) {
                 stroke.explicitForm = { type, eq, rmse: fit.rmse };
@@ -993,14 +1064,14 @@ export function buildSnappedPoints(stroke) {
             snapped.push({ x: c, y });
         }
 
-    } else if (!type.endsWith('-x') && (type === 'line' || type === 'parabola' || type === 'cubic' || type.startsWith('quartic') || type.startsWith('quintic') || type.startsWith('degree-'))) {
+    } else if (polynomialDegree(type) && !type.endsWith('-x')) {
         // xy orientation: y = f(x)
         const srcPts = (stroke.isManualPoints || stroke.isCSV)
             ? stroke.points.filter(p => isFinite(p.x) && isFinite(p.y))
             : pts;
         const xMin = Math.min(...srcPts.map(p => p.x));
         const xMax = Math.max(...srcPts.map(p => p.x));
-        const deg = type === 'line' ? 1 : type === 'parabola' ? 2 : type === 'cubic' ? 3 : type === 'quartic' ? 4 : type === 'quintic' ? 5 : parseInt(type.match(/\d+/)?.[0] || '3');
+        const deg = polynomialDegree(type);
         const coeffs = refitPoly(srcPts, 'xy', deg);
         if (!coeffs) return;
         for (let i = 0; i <= SAMPLES; i++) {
@@ -1008,14 +1079,14 @@ export function buildSnappedPoints(stroke) {
             snapped.push({ x, y: evaluatePolynomial(coeffs, x) });
         }
 
-    } else if (type.endsWith('-x') || type === 'parabola-x' || type === 'cubic-x') {
+    } else if (polynomialDegree(type) && type.endsWith('-x')) {
         // yx orientation: x = f(y)
         const srcPts = (stroke.isManualPoints || stroke.isCSV)
             ? stroke.points.filter(p => isFinite(p.x) && isFinite(p.y))
             : pts;
         const yMin = Math.min(...srcPts.map(p => p.y));
         const yMax = Math.max(...srcPts.map(p => p.y));
-        const deg = type === 'parabola-x' ? 2 : type === 'cubic-x' ? 3 : type === 'quartic-x' ? 4 : type === 'quintic-x' ? 5 : parseInt(type.match(/\d+/)?.[0] || '3');
+        const deg = polynomialDegree(type);
         const coeffs = refitPoly(srcPts, 'yx', deg);
         if (!coeffs) return;
         for (let i = 0; i <= SAMPLES; i++) {
@@ -1024,17 +1095,26 @@ export function buildSnappedPoints(stroke) {
         }
 
     } else if (type === 'circle' || type === 'ellipse') {
-        const xMin = Math.min(...pts.map(p => p.x));
-        const xMax = Math.max(...pts.map(p => p.x));
-        const yMin = Math.min(...pts.map(p => p.y));
-        const yMax = Math.max(...pts.map(p => p.y));
-        const h = (xMin + xMax) / 2;
-        const k = (yMin + yMax) / 2;
-        const a = (xMax - xMin) / 2;
-        const b = (yMax - yMin) / 2;
-        for (let i = 0; i <= SAMPLES; i++) {
-            const angle = (i / SAMPLES) * Math.PI * 2;
-            snapped.push({ x: h + a * Math.cos(angle), y: k + b * Math.sin(angle) });
+        const conic = stroke.explicitForm.conic;
+        if (conic && isFinite(conic.theta)) {
+            const ct = Math.cos(conic.theta), st = Math.sin(conic.theta);
+            for (let i = 0; i <= SAMPLES; i++) {
+                const ang = (i / SAMPLES) * Math.PI * 2;
+                const xr = conic.a * Math.cos(ang), yr = conic.b * Math.sin(ang);
+                snapped.push({ x: conic.cx + ct * xr - st * yr, y: conic.cy + st * xr + ct * yr });
+            }
+        } else {
+            // Legacy axis-aligned path
+            const xMin = Math.min(...pts.map(p => p.x));
+            const xMax = Math.max(...pts.map(p => p.x));
+            const yMin = Math.min(...pts.map(p => p.y));
+            const yMax = Math.max(...pts.map(p => p.y));
+            const h = (xMin + xMax) / 2, k = (yMin + yMax) / 2;
+            const a = (xMax - xMin) / 2, b = (yMax - yMin) / 2;
+            for (let i = 0; i <= SAMPLES; i++) {
+                const angle = (i / SAMPLES) * Math.PI * 2;
+                snapped.push({ x: h + a * Math.cos(angle), y: k + b * Math.sin(angle) });
+            }
         }
     } else if (type === 'plotted') {
         // For plotted functions, the samples are already the exact mathematical points.
@@ -1076,30 +1156,39 @@ export function computeKeyPoints(stroke, worldToScreen, W, H) {
 
     const results = [];
 
-    function findXIntercepts(coeffsXY) {
-        const deg = coeffsXY.length - 1;
-        const xMinD = Math.min(...pts.map(p => p.x));
-        const xMaxD = Math.max(...pts.map(p => p.x));
+    function findIntercepts(coeffsXY, sideways = false) {
+        const values = pts.map(p => sideways ? p.y : p.x);
+        const xMinD = Math.min(...values), xMaxD = Math.max(...values);
+        const tolerance = 1e-8 * Math.max(1, xMaxD - xMinD);
+        function addRoot(value) {
+            if (!Number.isFinite(value) || value < xMinD - tolerance || value > xMaxD + tolerance) return;
+            const root = Math.max(xMinD, Math.min(xMaxD, value));
+            results.push(sideways ? { x: 0, y: root, label: 'y-intercept' }
+                : { x: root, y: 0, label: 'x-intercept' });
+        }
 
-        if (deg === 1) {
-            const x = -coeffsXY[0] / coeffsXY[1];
-            if (isFinite(x) && x >= xMinD && x <= xMaxD) {
-                results.push({ x, y: 0, label: 'x-intercept' });
+        if (state.numericsFlags?.useCompanionRoots) {
+            const roots = polyRoots(coeffsXY);
+            for (const r of roots) {
+                if (Math.abs(r.im) <= 1e-6) addRoot(r.re);
             }
+            // Keep the legacy search as a fallback for an unconverged block.
+            if (roots.every(r => Number.isFinite(r.re) && Number.isFinite(r.im))) return;
+        }
+
+        const deg = coeffsXY.length - 1;
+        if (deg === 1) {
+            addRoot(-coeffsXY[0] / coeffsXY[1]);
         } else if (deg === 2) {
             const [a0, a1, a2] = coeffsXY;
             const disc = a1 * a1 - 4 * a2 * a0;
             if (disc >= 0) {
                 const sq = Math.sqrt(disc);
-                [(-a1 + sq) / (2 * a2), (-a1 - sq) / (2 * a2)].forEach(x => {
-                    if (isFinite(x) && x >= xMinD && x <= xMaxD) {
-                        results.push({ x, y: 0, label: 'x-intercept' });
-                    }
-                });
+                addRoot((-a1 + sq) / (2 * a2));
+                addRoot((-a1 - sq) / (2 * a2));
             }
         } else {
-            const xMin = Math.min(...pts.map(p => p.x));
-            const xMax = Math.max(...pts.map(p => p.x));
+            const xMin = xMinD, xMax = xMaxD;
             const STEPS = 500;
             let prevY = evaluatePolynomial(coeffsXY, xMin);
             for (let i = 1; i <= STEPS; i++) {
@@ -1112,10 +1201,7 @@ export function computeKeyPoints(stroke, worldToScreen, W, H) {
                         const midY = evaluatePolynomial(coeffsXY, mid);
                         if (Math.sign(midY) === Math.sign(prevY)) lo = mid; else hi = mid;
                     }
-                    const xRoot = (lo + hi) / 2;
-                    if (xRoot >= xMin && xRoot <= xMax) {
-                        results.push({ x: xRoot, y: 0, label: 'x-intercept' });
-                    }
+                    addRoot((lo + hi) / 2);
                 }
                 prevY = y;
             }
@@ -1184,52 +1270,27 @@ export function computeKeyPoints(stroke, worldToScreen, W, H) {
         if (yMin <= 0 && yMax >= 0) results.push({ x: worldX, y: 0, label: 'x-intercept' });
         if (Math.abs(worldX) < 0.05 && yMin <= 0 && yMax >= 0) results.push({ x: 0, y: 0, label: 'y-intercept' });
 
-    } else if (type === 'line' || type === 'parabola' || type === 'cubic') {
-        const deg = type === 'line' ? 1 : type === 'parabola' ? 2 : 3;
+    } else if (polynomialDegree(type) && !type.endsWith('-x')) {
+        const deg = polynomialDegree(type);
         const coeffs = refitPoly(pts, 'xy', deg);
         if (!coeffs) return [];
         const xMin = Math.min(...pts.map(p => p.x));
         const xMax = Math.max(...pts.map(p => p.x));
-        const yMin = Math.min(...pts.map(p => p.y));
-        const yMax = Math.max(...pts.map(p => p.y));
-        if (yMin <= 0 && yMax >= 0) findXIntercepts(coeffs);
+        // A tangent root can fall between samples without a sign change.
+        findIntercepts(coeffs);
         if (xMin <= 0 && xMax >= 0) addYIntercept(coeffs);
         if (deg >= 2) findExtrema(coeffs);
 
-    } else if (type === 'parabola-x' || type === 'cubic-x') {
-        const deg = type === 'parabola-x' ? 2 : 3;
+    } else if (polynomialDegree(type) && type.endsWith('-x')) {
+        const deg = polynomialDegree(type);
         const coeffs = refitPoly(pts, 'yx', deg);
         if (!coeffs) return [];
-        const xMin = Math.min(...pts.map(p => p.x));
-        const xMax = Math.max(...pts.map(p => p.x));
         const yMin = Math.min(...pts.map(p => p.y));
         const yMax = Math.max(...pts.map(p => p.y));
-
         if (yMin <= 0 && yMax >= 0) {
-            const x = evaluatePolynomial(coeffs, 0);
-            if (isFinite(x) && x >= xMin - 0.5 && x <= xMax + 0.5) {
-                results.push({ x, y: 0, label: 'x-intercept' });
-            }
+            results.push({ x: coeffs[0], y: 0, label: 'x-intercept' });
         }
-        if (xMin <= 0 && xMax >= 0) {
-            const STEPS = 500;
-            let prevVal = evaluatePolynomial(coeffs, yMin);
-            for (let i = 1; i <= STEPS; i++) {
-                const y = yMin + (i / STEPS) * (yMax - yMin);
-                const val = evaluatePolynomial(coeffs, y);
-                if (isFinite(prevVal) && isFinite(val) && Math.sign(prevVal) !== Math.sign(val)) {
-                    let lo = y - (yMax - yMin) / STEPS, hi = y;
-                    for (let j = 0; j < 30; j++) {
-                        const mid = (lo + hi) / 2;
-                        const midVal = evaluatePolynomial(coeffs, mid);
-                        if (Math.sign(midVal) === Math.sign(prevVal)) lo = mid; else hi = mid;
-                    }
-                    const yStar = (lo + hi) / 2;
-                    if (isFinite(yStar)) results.push({ x: 0, y: yStar, label: 'y-intercept' });
-                }
-                prevVal = val;
-            }
-        }
+        findIntercepts(coeffs, true);
         if (deg >= 2) {
             const deriv = coeffs.slice(1).map((c, i) => c * (i + 1));
             const STEPS = 500;
@@ -1253,30 +1314,79 @@ export function computeKeyPoints(stroke, worldToScreen, W, H) {
         }
 
     } else if (type === 'circle' || type === 'ellipse') {
-        const xMin = Math.min(...pts.map(p => p.x));
-        const xMax = Math.max(...pts.map(p => p.x));
-        const yMin = Math.min(...pts.map(p => p.y));
-        const yMax = Math.max(...pts.map(p => p.y));
-        const h = (xMin + xMax) / 2;
-        const k = (yMin + yMax) / 2;
-        const a = (xMax - xMin) / 2;
-        const b = (yMax - yMin) / 2;
-        results.push({ x: h - a, y: k, label: 'leftmost' });
-        results.push({ x: h + a, y: k, label: 'rightmost' });
-        results.push({ x: h, y: k - b, label: 'topmost' });
-        results.push({ x: h, y: k + b, label: 'bottommost' });
-        results.push({ x: h, y: k, label: 'center' });
-        const discX = 1 - ((0 - k) / b) ** 2;
-        if (discX >= 0) {
-            const dx = a * Math.sqrt(discX);
-            results.push({ x: h - dx, y: 0, label: 'x-intercept' });
-            results.push({ x: h + dx, y: 0, label: 'x-intercept' });
+        let conic = null;
+        if (state.numericsFlags?.useFitzgibbon) {
+            const raw = fitConicFitzgibbon(pts);
+            if (raw) conic = conicCanonicalForm(raw);
         }
-        const discY = 1 - ((0 - h) / a) ** 2;
-        if (discY >= 0) {
-            const dy = b * Math.sqrt(discY);
-            results.push({ x: 0, y: k - dy, label: 'y-intercept' });
-            results.push({ x: 0, y: k + dy, label: 'y-intercept' });
+        if (!conic && stroke.explicitForm?.conic) conic = stroke.explicitForm.conic;
+        if (conic && conic.kind === 'ellipse' && isFinite(conic.theta) && isFinite(conic.a) && isFinite(conic.b)) {
+            const { cx, cy, a, b, theta } = conic;
+            const cosT = Math.cos(theta), sinT = Math.sin(theta);
+
+            const evalP = (t) => ({
+                x: cx + a * Math.cos(t) * cosT - b * Math.sin(t) * sinT,
+                y: cy + a * Math.cos(t) * sinT + b * Math.sin(t) * cosT,
+            });
+
+            const tX = Math.atan2(-b * sinT, a * cosT);
+            const pXa = evalP(tX), pXb = evalP(tX + Math.PI);
+            const left = pXa.x < pXb.x ? pXa : pXb;
+            const right = pXa.x < pXb.x ? pXb : pXa;
+
+            const tY = Math.atan2(b * cosT, a * sinT);
+            const pYa = evalP(tY), pYb = evalP(tY + Math.PI);
+            const top = pYa.y < pYb.y ? pYa : pYb;
+            const bot = pYa.y < pYb.y ? pYb : pYa;
+
+            results.push({ x: left.x, y: left.y, label: 'leftmost' });
+            results.push({ x: right.x, y: right.y, label: 'rightmost' });
+            results.push({ x: top.x, y: top.y, label: 'topmost' });
+            results.push({ x: bot.x, y: bot.y, label: 'bottommost' });
+            results.push({ x: cx, y: cy, label: 'center' });
+
+            const aQ = (cosT * cosT) / (a * a) + (sinT * sinT) / (b * b);
+            const cQ = (sinT * sinT) / (a * a) + (cosT * cosT) / (b * b);
+            const bQ = sinT * cosT * (1 / (a * a) - 1 / (b * b));
+
+            const discX = (bQ * cy) ** 2 - aQ * (cQ * cy * cy - 1);
+            if (discX >= 0) {
+                const sq = Math.sqrt(discX);
+                results.push({ x: cx + (bQ * cy + sq) / aQ, y: 0, label: 'x-intercept' });
+                results.push({ x: cx + (bQ * cy - sq) / aQ, y: 0, label: 'x-intercept' });
+            }
+            const discY = (bQ * cx) ** 2 - cQ * (aQ * cx * cx - 1);
+            if (discY >= 0) {
+                const sq = Math.sqrt(discY);
+                results.push({ x: 0, y: cy + (bQ * cx + sq) / cQ, label: 'y-intercept' });
+                results.push({ x: 0, y: cy + (bQ * cx - sq) / cQ, label: 'y-intercept' });
+            }
+        } else {
+            const xMin = Math.min(...pts.map(p => p.x));
+            const xMax = Math.max(...pts.map(p => p.x));
+            const yMin = Math.min(...pts.map(p => p.y));
+            const yMax = Math.max(...pts.map(p => p.y));
+            const h = (xMin + xMax) / 2;
+            const k = (yMin + yMax) / 2;
+            const a = (xMax - xMin) / 2;
+            const b = (yMax - yMin) / 2;
+            results.push({ x: h - a, y: k, label: 'leftmost' });
+            results.push({ x: h + a, y: k, label: 'rightmost' });
+            results.push({ x: h, y: k - b, label: 'topmost' });
+            results.push({ x: h, y: k + b, label: 'bottommost' });
+            results.push({ x: h, y: k, label: 'center' });
+            const discX = 1 - ((0 - k) / b) ** 2;
+            if (discX >= 0) {
+                const dx = a * Math.sqrt(discX);
+                results.push({ x: h - dx, y: 0, label: 'x-intercept' });
+                results.push({ x: h + dx, y: 0, label: 'x-intercept' });
+            }
+            const discY = 1 - ((0 - h) / a) ** 2;
+            if (discY >= 0) {
+                const dy = b * Math.sqrt(discY);
+                results.push({ x: 0, y: k - dy, label: 'y-intercept' });
+                results.push({ x: 0, y: k + dy, label: 'y-intercept' });
+            }
         }
 
     } else if (type === 'plotted') {
@@ -1330,4 +1440,30 @@ export function computeKeyPoints(stroke, worldToScreen, W, H) {
     }
 
     return deduped;
+}
+
+/**
+ * Convert monomial-on-rescaled-u coefficients back to monomial-on-original-x.
+ * Substitute u = (2x - (lo+hi)) / (hi - lo) and re-expand.
+ *
+ * Used by tryPolyFit's Chebyshev/BIC path to convert solver output (in u-space)
+ * back to the x-space coefficients the rest of math.js expects.
+ */
+function remapChebyshevToMonomialOnX(monoU, fwd) {
+    const u0 = fwd(0), u1 = fwd(1);
+    const m = u1 - u0;
+    const b = u0;
+
+    const n = monoU.length;
+    const out = new Array(n).fill(0);
+    const pow = Array.from({ length: n }, () => new Array(n).fill(0));
+    pow[0][0] = 1;
+    for (let k = 1; k < n; k++) {
+        for (let i = 0; i < n - 1; i++) pow[k][i + 1] += pow[k - 1][i] * m;
+        for (let i = 0; i < n; i++) pow[k][i] += pow[k - 1][i] * b;
+    }
+    for (let k = 0; k < n; k++) {
+        for (let i = 0; i < n; i++) out[i] += monoU[k] * pow[k][i];
+    }
+    return out;
 }

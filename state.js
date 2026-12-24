@@ -125,6 +125,16 @@ export const state = {
     pointInput: null,
     pointAddBtn: null,
     pointDoneBtn: null,
+
+    // ── Numerics feature flags (debug-toggleable) ─────────────────────────────
+    numericsFlags: {
+        useQR: true,            // QR vs normal-equations Gaussian elimination
+        useRidge: false,        // Tikhonov damping for noisy fits (opt-in)
+        useBIC: false,          // BIC degree selection (uses Chebyshev basis internally)
+        useFitzgibbon: true,    // Direct ellipse fit vs bbox heuristic
+        useCompanionRoots: true, // Companion-matrix vs bisection root finder
+        ridgeLambda: 1e-4,      // Damping strength when useRidge=true
+    },
 };
 
 /** Convenience: generate a unique image id */

@@ -872,6 +872,17 @@ window.addEventListener('resize', resizeCanvas);
 (function init() {
 	populateState();
 
+	const params = new URLSearchParams(window.location.search);
+	if (params.get('debug') === '1') {
+		for (const k of Object.keys(state.numericsFlags)) {
+			const v = params.get(k);
+			if (v === '1' || v === 'true') state.numericsFlags[k] = true;
+			else if (v === '0' || v === 'false') state.numericsFlags[k] = false;
+			else if (v !== null && !isNaN(parseFloat(v))) state.numericsFlags[k] = parseFloat(v);
+		}
+		console.log('[numerics] flags:', state.numericsFlags);
+	}
+
 	// Initial canvas sizing
 	const dpr = window.devicePixelRatio || 1;
 	if (state.canvas && state.ctx) {

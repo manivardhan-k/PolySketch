@@ -2,9 +2,9 @@
 
 **[Live demo → manivardhan-k.github.io/PolySketch](https://manivardhan-k.github.io/PolySketch/)**
 
-Draw a curve freehand — get its equation. Type an equation — watch it appear. PolySketch runs entirely in the browser: no server, no build step, no dependencies to install beyond a single `npm install` for the dev server.
+Draw a curve to see its equation, or type an equation to plot it. PolySketch fits freehand strokes in your browser. Drawing, fitting and plotting run without an API key. Only optional image tracing calls Gemini.
 
-It started as a curiosity project to see how far pure least-squares fitting could go in the browser. It ended up with full conic recognition, polynomial regression up to degree 8, Gemini-powered image tracing, and a physically-based liquid glass UI.
+**Try a tilted ellipse.** Draw a long oval at about 45° and close the loop. The canvas marks its center, extreme points and axis intercepts. Double-click the equation to edit it, or use the snap button to compare the fitted curve with your original stroke.
 
 ---
 
@@ -12,10 +12,10 @@ It started as a curiosity project to see how far pure least-squares fitting coul
 
 | | |
 |---|---|
-| **Freehand recognition** | Draw lines, parabolas, circles, ellipses, cubics, and higher-degree polynomials — equations appear in real time |
+| **Freehand recognition** | Draw lines, parabolas, circles, axis-aligned **and rotated** ellipses, cubics — equations appear in real time |
 | **Equation plotting** | Type any expression (`sin(x) + x^2/3`, `x^2 + y^2 = 25`, `y = log(x)`) and plot it on the canvas |
 | **Implicit curves** | Marching-squares isoline tracer handles arbitrary `f(x, y) = g(x, y)` |
-| **Key points** | Roots, vertex, intercepts, and extrema rendered as labelled dots on the canvas |
+| **Key points** | Roots, vertex, intercepts, and extrema rendered as labelled dots — refit every frame so they track edits and resizes in real time |
 | **Image tracing** | Import a photo → click Trace → Gemini 3.5 Flash-Lite extracts curves as equations |
 | **Manual point entry** | Type or click coordinates to define a curve from exact points |
 | **CSV import / export** | Round-trip strokes as CSV; Catmull-Rom spline interpolation preserves exact knots |
@@ -42,16 +42,17 @@ It started as a curiosity project to see how far pure least-squares fitting coul
 
 ## Architecture
 
-Four plain ES modules with a strict one-way dependency chain:
+The six browser modules have the following main dependencies. Arrows point to the imported modules.
 
 ```
-state.js  ←  math.js  ←  renderer.js  ←  ui.js  ←  app.js
+state.js, numerics.js  ←  math.js  ←  renderer.js  ←  ui.js  ←  app.js
 ```
 
 | Module | Responsibility |
 |---|---|
 | `state.js` | Single shared mutable object — every module imports the same reference |
-| `math.js` | Pure computation: fitting, classification, spline building. No DOM, no side effects |
+| `numerics.js` | Pure linear-algebra primitives (QR, Chebyshev, ridge, companion-matrix roots, Fitzgibbon ellipse fit, BIC). `Float64Array` I/O, no DOM, no state — unit-tested in isolation |
+| `math.js` | Recognition pipeline: fitting, classification, spline building, snapping, key-point computation |
 | `renderer.js` | Everything that touches `<canvas>`. Reads state, never writes it |
 | `ui.js` | Panels, mode switching, history, plot bar, image import, Gemini tracing |
 | `app.js` | Entry point — wires up DOM refs, pointer events, keyboard shortcuts |
@@ -67,22 +68,25 @@ git clone https://github.com/manivardhan-k/PolySketch.git
 cd PolySketch
 ```
 
-### 2. Install dependencies
+### 2. Run the math tests
 
 ```bash
 npm install
+npm test
 ```
+
+The Vitest suite runs locally without credentials. You can skip this step to use the static site.
 
 ### 3. Serve locally
 
-The app uses ES modules and must be served over HTTP, not opened as a local file.
+Serve the ES modules over HTTP with either command below.
 
 ```bash
 # Python
 python3 -m http.server 8080
 
 # Node
-npx serve .
+npx serve . -l 8080
 ```
 
 Open `http://localhost:8080` in Chrome.
@@ -106,24 +110,31 @@ When you lift the pen, `math.js` runs this pipeline:
 
 **1. Normalize** — remove near-duplicate points (< 0.1 world units apart).
 
-**2. Arc-length resample** — place evenly-spaced samples along the true arc length so the math sees shape, not drawing speed.
+**2. Resample by arc length.** Evenly spaced samples reduce the extra weight given to sections drawn slowly. CSV and manual inputs keep their original points for fitting.
 
-**3. Catmull-Rom spline** — fit a centripetal Catmull-Rom spline through resampled knots. Each segment is stored as four cubic polynomial coefficients (`ax`, `ay`) for fast evaluation.
+**3. Build a spline.** A centripetal Catmull–Rom spline connects the knots. Each segment stores cubic coefficients for x and y.
 
-**4. Classify** — decide the curve family:
-- `closed` — start and end within 4% of bounding box diagonal
-- `function` — x is monotone (≤ 1 direction change) → `y = f(x)` orientation
-- `parametric` — multiple x-direction reversals → parametric form
+**4. Classify the stroke.** Endpoints close together suggest a closed loop. Changes in horizontal direction help distinguish functions from parametric paths.
 
-**5. Recognise explicit form** — in order: horizontal line → vertical line → line → circle/ellipse → polynomial (degree 1–3 for drawn strokes, up to 8 for exact inputs). Each candidate is accepted only when the RMSE falls below an adaptive threshold.
+**5. Fit a curve.** Try lines, then circles and ellipses for closed strokes. Polynomial fitting goes up to degree 3 for freehand strokes and degree 8 for manual or CSV points. A small fitting error favors a simple equation. A stroke can still be displayed as a spline when no equation fits well.
 
-**6. Key points** — roots, vertex, intercepts, and local extrema computed analytically from the fitted coefficients.
+**6. Snap and mark key points.** The fitted curve is sampled over 200 intervals. For tilted ellipses the app finds horizontal and vertical extrema from the rotated curve and solves a quadratic for each axis. It recalculates visible points as the user moves or resizes the curve.
 
-**7. Snap** — `snappedPoints` regenerated from the exact mathematical curve (200 samples), replacing the raw stroke for rendering.
+### Numerics
 
-### Least-squares solver
+The default fitting and intercept algorithms run in [numerics.js](numerics.js) without DOM access.
 
-The app builds a Vandermonde design matrix and solves the normal equations `AᵀA · c = Aᵀb` using Gaussian elimination with partial pivoting for numerical stability.
+- **Householder QR** solves least squares directly. Forming the normal equations would square the condition number of the design matrix, amplifying roundoff for some polynomials.
+- **Direct ellipse fitting** uses the Fitzgibbon constraint on the quadratic terms to recover the center, rotation and two radii. The fit is checked against the stroke. The older axis-aligned estimate remains available as a fallback.
+- **Polynomial intercepts** come from the eigenvalues of the companion matrix. A shifted QR iteration handles real and complex pairs. The canvas marks real roots inside the stroke’s domain, including tangencies that a sign-change search can miss.
+
+Two experiments are off by default. `?debug=1&useBIC=1` compares polynomial degrees using the Bayesian information criterion with a Chebyshev basis on [−1, 1]. Separately, `?debug=1&useRidge=1&ridgeLambda=0.0001` applies a ridge penalty to the least-squares coefficients.
+
+### Reproducible checks
+
+- [Ellipse tests](tests/smoke.test.js) use a synthetic ellipse with radii 5 and 2 at 36 angles, from 0° through 175° in 5° steps. The tests check angle and radii on clean points and repeat with seeded noise. These fixtures cover one shape, so they cannot estimate accuracy on real handwriting.
+- [Root tests](tests/numerics.test.js) cover symmetric polynomials and check residuals on 1,200 seeded polynomials of degrees 3 through 8.
+- [Recognition tests](tests/recognition.test.js) cover snapping, tilted ellipse extrema, boundary and tangent intercepts, and quartic intercepts.
 
 ### Equation plotting
 

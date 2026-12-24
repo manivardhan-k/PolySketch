@@ -865,6 +865,13 @@ body {
   scrollbar-width: none;
 }
 
+/* Long implicit equations should be readable without horizontal scrolling. */
+.eq-body > .eq-line:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
 .eq-line::-webkit-scrollbar {
   display: none;
 }
